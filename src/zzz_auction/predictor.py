@@ -84,12 +84,17 @@ class AuctionPredictor:
         max_cells = BOARD_CELLS
 
         if board_items:
-            revealed_solid = sum(it.cells for it in board_items if it.has_outline)
-            revealed_dashed = sum(1 for it in board_items if not it.has_outline)
-            revealed = min(BOARD_CELLS, revealed_solid + revealed_dashed)
+            revealed = 0
+            for it in board_items:
+                if getattr(it, "unrevealed", False):
+                    revealed += it.cells  # 未揭示块也占格
+                elif it.has_outline:
+                    revealed += it.cells
+                else:
+                    revealed += 1
+            revealed = min(BOARD_CELLS, revealed)
             min_cells = revealed
-            # 留一点未揭示余量，但不再假设补齐到 96
-            max_cells = min(BOARD_CELLS, max(revealed + 6, int(round(revealed * 1.15))))
+            max_cells = min(BOARD_CELLS, max(revealed + 4, int(round(revealed * 1.1))))
 
         # From sum of known quality/category total_cells clues
         q_cell_sum = sum(
@@ -227,9 +232,15 @@ class AuctionPredictor:
             for q in range(clues.highest_quality + 1, 6):
                 excluded_quals_for_grey_and_unk.add(q)
 
+        # 未揭示块（提前竞拍导致盲盒未公开的部分）不参与估值：
+        # 它们的品质未知，套场馆先验会把期望抬高近一倍（实测 +94%）。
+        known_items = [bi for bi in board_items if not getattr(bi, "unrevealed", False)]
+        has_unrevealed = len(known_items) < len(board_items)
+        known_cells = sum((bi.cells if bi.has_outline else 1) for bi in known_items)
+
         revealed_q_cnt: Dict[int, int] = {q: 0 for q in range(1, 6)}
         revealed_q_cells: Dict[int, int] = {q: 0 for q in range(1, 6)}
-        for bi in board_items:
+        for bi in known_items:
             if bi.quality is not None:
                 revealed_q_cnt[bi.quality] += 1
                 revealed_q_cells[bi.quality] += bi.cells if bi.has_outline else 1
@@ -246,7 +257,7 @@ class AuctionPredictor:
             ex_labels = "/".join(QUALITY_LABELS[q] for q in sorted(excluded_quals_for_grey_and_unk))
             notes.append(f"已对灰色未知品质物品及未显露区域剪枝排除: {ex_labels}级")
 
-        for bi in board_items:
+        for bi in known_items:
             if bi.exact_item_id is not None and bi.exact_item_id in self.catalog.by_id:
                 cands = [self.catalog.by_id[bi.exact_item_id]]
             elif bi.has_outline:
@@ -330,6 +341,13 @@ class AuctionPredictor:
                     notes.append(
                         f"解析下限({known_min_sum:,})略高于参考下限({clues.ref_min:,})，请检查盘面识别缩略图。"
                     )
+
+        if has_unrevealed:
+            n_unrev = sum(1 for bi in board_items if getattr(bi, "unrevealed", False))
+            notes.append(
+                f"盘面有 {n_unrev} 个未揭示块（提前竞拍导致盲盒未完全公开），"
+                f"这部分未计入估值，实际价值可能高于当前期望。"
+            )
 
         # 3. Prepare pools for constrained unknown simulation
         min_box_cells, max_box_cells = self._estimate_box_cell_bounds(board_items, clues)
@@ -502,12 +520,14 @@ class AuctionPredictor:
                 if clues.total_items > used_cnt:
                     rem_total_cnt = clues.total_items - used_cnt
 
-            if rem_cells > 0:
+            if rem_cells > 0 and not has_unrevealed:
                 v_add, c_add, cnt_add, _, samples = self._sample_to_fill_cells(
                     rem_cells, rem_total_cnt, free_pool_arr
                 )
                 u_val += v_add
                 attribute(samples)  # 自由填充也记账（此前完全漏记）
+            # 存在未揭示块时不做价值填充：实测「按已展示密度推算」会把高估二次放大
+            # （+94% → +431%），「按场馆先验填充」也偏高。宁可保守，并在 notes 里提示。
 
             total_v = k_val + u_val
 

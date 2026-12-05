@@ -60,6 +60,9 @@ class BoardItem(BaseModel):
     category_id: Optional[int] = None  # 1..6 or None if no icon
     is_full_info: bool = False  # True if actual sprite is shown (not solid color + category icon)
     exact_item_id: Optional[int] = None
+    # 未揭示块（白色/浅色虚线区域，通常是提前竞拍导致盲盒未完全公开）：
+    # 占格但内容未知，不应猜品质，也不该按场馆先验估值。
+    unrevealed: bool = False
 
     @property
     def rows(self) -> int:
@@ -128,6 +131,8 @@ class MatchState(BaseModel):
     # 经济参数：入场费由场馆决定，其余两项由用户从游戏页面录入
     clue_cost_spent: int = 0  # 本局已花线索费（个人选购 + 珍贵线索拍卖）
     current_bid: int = 0  # 当前最终拍卖的最高价，0 表示尚未出价/未知
+    bid_steps: List[int] = Field(default_factory=list)  # 加价档位（-25万/+25万/+100万）
+    bid_count: Optional[int] = None  # 剩余可出价次数
     debrief: Optional[dict] = None  # 结算页自动解析结果
     last_updated: float = 0.0
 

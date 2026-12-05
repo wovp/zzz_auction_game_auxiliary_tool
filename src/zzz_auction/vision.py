@@ -4,6 +4,7 @@ import json
 import re
 import time
 from pathlib import Path
+from collections import Counter
 from typing import Dict, List, Optional, Tuple
 
 import cv2
@@ -25,6 +26,7 @@ from .layout import (
     REF_W, REF_H, GRID_XS, GRID_YS,
     ROI_TOP_HEADER, ROI_REF_ESTIMATE, ROI_CLUE_TABLE, ROI_CLUE_TABS,
     ROI_CLUE_LOG, ROI_BOARD_CLUE_TEXT, ROI_DEBRIEF_MID,
+    ROI_MY_BID, ROI_BID_STEPS, ROI_BID_COUNT,
     ROI_CANDIDATE_CLUES, ROI_DEBRIEF_TITLE, ROI_DEBRIEF_PROFIT,
     ROI_DEBRIEF_PLAYERS, ROI_DEBRIEF_BADGE,
     CLUE_COL_BOUNDARIES, CLUE_ICON_X, SIZE_ICON_X,
@@ -461,16 +463,29 @@ class BoardVisionParser:
             c1 = max(c for _, c in cells)
             rows, cols = r1 - r0 + 1, c1 - c0 + 1
 
+            # 未揭示块判定：覆盖格子多数是低饱和白色/浅灰时，属于「盲盒未公开」区域。
+            # 提前竞拍会把盲盒提前结束，出价阶段只公开一部分，这些白块不能被当成
+            # 品质未知物品去按场馆先验估值（实测会让期望翻倍）。
+            cell_total = rows * cols
+            grey_cells = 0
+            for rr in range(r0, r1 + 1):
+                for cc in range(c0, c1 + 1):
+                    if cell_kind[rr][cc][0] == "grey":
+                        grey_cells += 1
+            unrevealed = grey_cells >= max(1, int(round(cell_total * 0.6)))
+
             # Determine item quality from its OUTER border strip (robust even when full-info sprite covers center!)
-            q = self._classify_item_border_quality(hsv, r0, c0, r1, c1, cell_kind)
+            q = None if unrevealed else self._classify_item_border_quality(
+                hsv, r0, c0, r1, c1, cell_kind
+            )
 
             # Check if 1x1 cell is a dashed partial reveal
-            has_outline = True
-            if rows == 1 and cols == 1:
+            has_outline = not unrevealed
+            if rows == 1 and cols == 1 and not unrevealed:
                 if self._is_dashed_single_cell(hsv, r0, c0):
                     has_outline = False
 
-            cat_id = self._match_category_icon(gray, r0, c0, r1, c1)
+            cat_id = None if unrevealed else self._match_category_icon(gray, r0, c0, r1, c1)
             is_full = False
             exact_id = None
             if cat_id is None and has_outline:
@@ -491,11 +506,36 @@ class BoardVisionParser:
                     category_id=cat_id,
                     is_full_info=is_full,
                     exact_item_id=exact_id,
+                    unrevealed=unrevealed,
                 )
             )
 
         items.sort(key=lambda it: (it.r0, it.c0))
         return items
+
+    def parse_bid_panel(self, frame_bgr: np.ndarray, state) -> None:
+        """解析出价面板：我的出价、加价档位（-25万/+25万/+100万）、可出价次数。"""
+        for _, _, t, _ in self._ocr_roi(frame_bgr, *ROI_MY_BID):
+            m = re.search(r"我的出价[：:]\s*([\d,]+)", t.replace(" ", ""))
+            if m:
+                val = _parse_int(m.group(1))
+                if val is not None:
+                    state.current_bid = int(val)
+                break
+        steps: List[int] = []
+        for _, _, t, _ in self._ocr_roi(frame_bgr, *ROI_BID_STEPS):
+            for m in re.finditer(r"([+-])\s*([\d,]+)", t.replace(" ", "")):
+                val = _parse_int(m.group(2))
+                if val is not None:
+                    steps.append(int(val) if m.group(1) == "+" else -int(val))
+        if steps:
+            state.bid_steps = sorted(set(steps))
+        for _, _, t, _ in self._ocr_roi(frame_bgr, *ROI_BID_COUNT):
+            # OCR 可能把「次数」读成「块数」，只取末尾数字
+            m = re.search(r"可出价.*?(\d+)", t.replace(" ", ""))
+            if m:
+                state.bid_count = int(m.group(1))
+                break
 
     def _ocr_roi(self, frame_bgr: np.ndarray, x0: int, y0: int, x1: int, y1: int):
         crop = _crop_scaled(frame_bgr, x0, y0, x1, y1)
@@ -1137,6 +1177,9 @@ class MatchStateTracker:
         self._last_thumb: Optional[np.ndarray] = None
         self.last_changed: bool = True
         self.detected_venue: Optional[str] = None
+        # 参考估值多帧投票：单帧 OCR 会把 1,034,550 读成 1,000,550，
+        # 用最近若干帧的众数可以几乎完全消除这类偶发误读。
+        self._ref_votes: List[Tuple[int, int]] = []
 
     def reset(self) -> None:
         self.state = MatchState()
@@ -1144,6 +1187,7 @@ class MatchStateTracker:
         self._last_thumb = None
         self.last_changed = True
         self.detected_venue = None
+        self._ref_votes = []
 
     def _frame_changed(self, frame_bgr: np.ndarray) -> bool:
         # Compare downscaled ROI covering board + right panel (excluding top countdown timer y<75)
@@ -1216,9 +1260,18 @@ class MatchStateTracker:
         self.state.in_auction = True
         self.state.screen_type = screen_type
         if round_num > 0:
+            if round_num != self.state.round_num:
+                self._ref_votes = []  # 参考区间随回合变化，跨回合不能投票
             self.state.round_num = round_num
         if phase:
             self.state.phase = phase
+        if ref_min is not None and ref_max is not None:
+            # 多帧投票：同一局的参考区间不变，取最近 7 帧里出现最多的那一组
+            self._ref_votes.append((int(ref_min), int(ref_max)))
+            self._ref_votes = self._ref_votes[-7:]
+            voted, votes = Counter(self._ref_votes).most_common(1)[0]
+            if votes >= 2:
+                ref_min, ref_max = voted
         if ref_min is not None:
             self.state.clues.ref_min = ref_min
         if ref_max is not None:
@@ -1243,6 +1296,10 @@ class MatchStateTracker:
         # 候选线索卡：个人选购 / 珍贵竞拍阶段右侧 3 张卡
         if phase in ("线索购买", "线索拍卖"):
             self.state.candidate_clues = self.parser.parse_candidate_clues(frame_bgr)
+
+        # 出价面板：我的出价 / 加价档位 / 可出价次数（仅出价阶段）
+        if screen_type == "board" and phase == "出价阶段":
+            self.parser.parse_bid_panel(frame_bgr, self.state)
 
         self.state.last_updated = now
         return self.state
