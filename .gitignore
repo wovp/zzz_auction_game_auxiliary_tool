@@ -34,3 +34,6 @@ data/shots/
 data/*.npy
 data/_*.jsonl
 data/_*.py
+
+# 自校准真值样本（本地运行产生，不入库）
+data/calibration/*.jsonl
