@@ -366,6 +366,10 @@ class AppEngine:
         if state.clue_cost_spent > self._last_clue_cost:
             delta = state.clue_cost_spent - self._last_clue_cost
             self._last_clue_cost = state.clue_cost_spent
+            # 刚买到线索 → 提示玩家打开线索栏，让程序读到新内容
+            state.clue_hint = "买到线索了 · 请打开「表格 / 记录」"
+            state.clue_hint_kind = "need"
+            state.clue_hint_at = time.time()
             self.recorder.clue_event(
                 state.round_num,
                 state.phase,
@@ -373,9 +377,19 @@ class AppEngine:
                 cards=cards,
                 detail={"cost_delta": delta, "clue_cost_total": state.clue_cost_spent},
             )
+
+        # 玩家已经打开了线索栏，但还没读到新字段 → 显示「正在读取」
+        if state.screen_type in ("clue_table", "clue_log") and state.clue_hint_kind == "need":
+            state.clue_hint = "正在读取线索…"
+            state.clue_hint_kind = "reading"
+            state.clue_hint_at = time.time()
+
         n_fields = self._clue_field_count(state.clues)
         if n_fields > self._clue_field_seen:
             self._clue_field_seen = n_fields
+            state.clue_hint = f"✅ 线索已更新（{n_fields} 项）"
+            state.clue_hint_kind = "done"
+            state.clue_hint_at = time.time()
             self.recorder.clue_event(
                 state.round_num,
                 state.phase,

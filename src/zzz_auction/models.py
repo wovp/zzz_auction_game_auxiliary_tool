@@ -136,6 +136,10 @@ class MatchState(BaseModel):
     current_bid: int = 0  # 当前最终拍卖的最高价，0 表示尚未出价/未知
     bid_steps: List[int] = Field(default_factory=list)  # 加价档位（-25万/+25万/+100万）
     bid_count: Optional[int] = None  # 剩余可出价次数
+    # 线索读取提示：需要玩家打开线索栏时亮起，读取完成后变为「已更新」
+    clue_hint: str = ""
+    clue_hint_kind: str = ""  # "need" = 等你打开线索栏；"done" = 已读取
+    clue_hint_at: float = 0.0
     debrief: Optional[dict] = None  # 结算页自动解析结果
     last_updated: float = 0.0
 
