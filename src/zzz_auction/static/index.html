@@ -426,6 +426,15 @@
     <div id="recordsBox" style="max-height:320px;overflow:auto;font-size:12px;"></div>
   </div>
 
+  <!-- 轮次回放：截图 + 识别内容 + 决策 + 线索事件 -->
+  <div class="card" id="replayPanel" style="margin-top:16px;display:none;">
+    <div class="card-title">
+      <span id="replayTitle">轮次回放</span>
+      <button onclick="document.getElementById('replayPanel').style.display='none'" style="font-size:12px;">关闭</button>
+    </div>
+    <div id="replayBody" style="max-height:560px;overflow:auto;font-size:12px;">选择一局查看…</div>
+  </div>
+
   <!-- 运行日志：排查识别/捕获/预测问题 -->
   <div class="card" style="margin-top:16px;">
     <div class="card-title">
@@ -617,6 +626,58 @@
       }
     }
 
+    async function openReplay(matchId) {
+      const panel = document.getElementById("replayPanel");
+      const body = document.getElementById("replayBody");
+      panel.style.display = "block";
+      document.getElementById("replayTitle").textContent = "轮次回放 · " + matchId;
+      body.innerHTML = "加载中…";
+      try {
+        const res = await fetch("/api/rounds/" + encodeURIComponent(matchId));
+        const d = await res.json();
+        if (!res.ok) { body.textContent = d.detail || "加载失败"; return; }
+        const s = d.settlement;
+        let html = `<div style="color:var(--muted);margin-bottom:8px;">
+          场馆 ${d.venue} · 入场 ${fmt(d.entry_fee)}
+          ${s ? ` · 净收益 <b style="color:${s.net_profit>=0?'var(--green)':'var(--red)'}">${fmt(s.net_profit)}</b> · 实际 ${fmt(s.actual_value)} · ${s.won?'拍得':'未得'}` : " · 未结算"}
+          · <a href="/api/logs" target="_blank" style="color:var(--muted);">日志</a>
+        </div>`;
+        const shown = (d.rounds || []).filter(r => r.shot_url);
+        if (!shown.length) {
+          html += `<div style="color:var(--muted);">这一局没有留存截图（旧版本记录或未进入拍卖）。</div>`;
+        } else {
+          html += `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:10px;">`;
+          for (const r of shown) {
+            const pred = r.prediction || {};
+            const dec = r.decision || {};
+            const qc = Object.entries(r.quality_counts || {}).map(([q,n]) => `Q${q}:${n}`).join(" ");
+            const cands = (r.candidate_clues || []).map(c => `${(c.desc||"").slice(0,16)}（${c.verdict||"--"}）`).join(" / ");
+            html += `<div style="border:1px solid var(--border);border-radius:8px;padding:8px;">
+              <div style="font-weight:700;">第 ${r.round_num} 轮 · ${r.phase}</div>
+              <img src="${r.shot_url}" loading="lazy" style="width:100%;border-radius:6px;margin:6px 0;background:#000;" />
+              <div>盘面 <b>${r.board_count}</b> 件 ${qc ? `(${qc})` : ""}</div>
+              <div>参考 ${fmtW(r.ref_min)}~${fmtW(r.ref_max)} · 成本 ${fmt(r.total_cost)}</div>
+              <div>期望 ${fmt(pred.expected_total)} · 保本 ${fmt(pred.breakeven_price)} · 决策 <b>${dec.verdict||pred.verdict||"--"}</b></div>
+              ${cands ? `<div style="color:var(--muted);margin-top:4px;">候选：${cands}</div>` : ""}
+            </div>`;
+          }
+          html += `</div>`;
+        }
+        const evs = d.clue_events || [];
+        if (evs.length) {
+          html += `<div style="margin-top:12px;font-weight:700;">线索事件</div>
+            <div style="font-size:11px;color:var(--muted);max-height:180px;overflow:auto;white-space:pre-wrap;">` +
+            evs.map(e => {
+              const t = new Date(e.ts * 1000).toLocaleTimeString("zh-CN", {hour12:false});
+              return `${t} r${e.round_num} ${e.phase} ${e.event} ${JSON.stringify(e.detail).slice(0,110)}`;
+            }).join("\n") + `</div>`;
+        }
+        body.innerHTML = html;
+      } catch (e) {
+        body.textContent = "加载失败：" + e;
+      }
+    }
+
     async function loadLogs() {
       try {
         const res = await fetch("/api/logs?limit=200");
@@ -668,6 +729,7 @@
           return `<div style="padding:7px 4px;border-bottom:1px solid var(--border);">
             <span style="color:var(--muted);">${t}</span> · ${venueName(r.venue)} · ${r.status} · ${rounds}轮快照
             ${st ? ` · <b style="color:${color}">${profit>=0?'+':''}${fmt(profit)}</b> · ${st.won?'拍得':'未得'} · 成交${fmt(st.winning_bid)} · 实际${fmt(st.actual_value)} · 预测误差${err==null?'--':fmt(err)}` : ""}
+            <button onclick="openReplay('${r.match_id}')" style="font-size:11px;margin-left:8px;">回放</button>
           </div>`;
         }).join("");
       } catch (e) {

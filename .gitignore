@@ -21,8 +21,11 @@ Thumbs.db
 # Runtime data: 对局记录、运行日志、sprite 向量缓存（本地生成，不入库）
 data/match_records.jsonl
 data/match_records.jsonl.*
+data/clue_events.jsonl
+data/clue_events.jsonl.*
 data/app.log
 data/app.log.*
+data/shots/
 data/*.npy
 data/_*.jsonl
 data/_*.py

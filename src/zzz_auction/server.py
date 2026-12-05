@@ -33,6 +33,15 @@ from .vision import BoardVisionParser, MatchStateTracker
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
+# 截图文件名里用英文阶段标识，避免中文路径在 URL/工具链里出问题
+PHASE_SLUG = {
+    "线索购买": "buy",
+    "公共线索": "public",
+    "线索拍卖": "auction",
+    "抢拍阶段": "snap",
+    "出价阶段": "bid",
+}
+
 app = FastAPI(title="ZZZ 拍卖大亨预测器")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -62,6 +71,11 @@ class AppEngine:
         self.worker = ScreenCaptureWorker(on_frame=self._on_frame, monitor_index=1, interval_sec=1.0)
         # 只在阶段/回合变化时写日志，避免每秒刷屏
         self._last_state_sig: Optional[tuple] = None
+        # 轮次留档：每轮/每阶段存一张截图；线索事件去重签名
+        self._shot_key: Optional[tuple] = None
+        self._clue_cards_sig: Optional[tuple] = None
+        self._clue_field_seen: int = 0
+        self._last_clue_cost: int = 0
         # 自动结算：连续多帧解析一致才落盘，避免 OCR 抖动写错账
         self._debrief_sig: Optional[tuple] = None
         self._debrief_hits: int = 0
@@ -121,6 +135,91 @@ class AppEngine:
             finally:
                 self._pred_queue.task_done()
 
+    def _maybe_save_shot(self, frame_bgr, state: MatchState) -> Optional[str]:
+        """每轮/每阶段保存首张截图（等盘面识别到内容再存），返回相对路径。"""
+        if not state.in_auction or not self.recorder.has_current():
+            return None
+        key = (state.round_num, state.screen_type, state.phase)
+        if key == self._shot_key:
+            return None
+        # 盘面还没识别出东西时先不存，避免留一堆空白帧
+        if state.screen_type == "board" and len(state.board_items) < 5:
+            return None
+        match_id = self.recorder.current.match_id
+        folder = self.recorder.shots_dir / match_id
+        slug = PHASE_SLUG.get(state.phase, "x")
+        name = f"r{state.round_num}_{slug}_{time.strftime('%H%M%S')}.jpg"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            small = frame_bgr
+            h, w = frame_bgr.shape[:2]
+            if w > 1280:
+                small = cv2.resize(
+                    frame_bgr, (1280, int(round(h * 1280.0 / w))), interpolation=cv2.INTER_AREA
+                )
+            cv2.imwrite(str(folder / name), small, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            self._shot_key = key
+            return f"{match_id}/{name}"
+        except Exception as exc:
+            log(f"截图保存失败：{exc}", logging.WARNING)
+            return None
+
+    @staticmethod
+    def _clue_field_count(clues) -> int:
+        n = 1 if clues.total_items else 0
+        rows = list(clues.by_quality.values()) + list(clues.by_category.values()) + list(
+            clues.by_cell_size.values()
+        )
+        for st in rows:
+            n += sum(
+                1
+                for f in ("count", "total_cells", "total_value", "avg_value")
+                if getattr(st, f, None) is not None
+            )
+        return n
+
+    def _detect_clue_events(self, state: MatchState) -> None:
+        """记录线索全生命周期：候选出现 → 购买（线索费增加）→ 解析进模型（字段增长）。"""
+        if not state.in_auction or not self.recorder.has_current():
+            return
+        cards = [c.model_dump() for c in state.candidate_clues]
+        card_sig = tuple(
+            (c.get("desc"), tuple(c.get("kinds") or []), c.get("verdict")) for c in cards
+        )
+        if cards and card_sig != self._clue_cards_sig:
+            self._clue_cards_sig = card_sig
+            best = max(cards, key=lambda c: c.get("score") or 0)
+            self.recorder.clue_event(
+                state.round_num,
+                state.phase,
+                "candidate_seen",
+                cards=cards,
+                detail={"best_slot": (best.get("slot") or 0) + 1, "best_verdict": best.get("verdict")},
+            )
+        if state.clue_cost_spent > self._last_clue_cost:
+            delta = state.clue_cost_spent - self._last_clue_cost
+            self._last_clue_cost = state.clue_cost_spent
+            self.recorder.clue_event(
+                state.round_num,
+                state.phase,
+                "purchased",
+                cards=cards,
+                detail={"cost_delta": delta, "clue_cost_total": state.clue_cost_spent},
+            )
+        n_fields = self._clue_field_count(state.clues)
+        if n_fields > self._clue_field_seen:
+            self._clue_field_seen = n_fields
+            self.recorder.clue_event(
+                state.round_num,
+                state.phase,
+                "parsed",
+                detail={
+                    "field_count": n_fields,
+                    "clues": state.clues.model_dump(),
+                    "raw": list(state.clues.raw_texts)[-8:],
+                },
+            )
+
     def _on_frame(self, frame_bgr) -> None:
         with self._compute_lock:
             state = self.tracker.update(frame_bgr)
@@ -150,10 +249,15 @@ class AppEngine:
                     except queue.Empty:
                         pass
                     self._pred_queue.put_nowait(state.model_copy(deep=True))
+            # 留档：每轮/每阶段首张截图 + 线索事件
+            shot = self._maybe_save_shot(frame_bgr, state)
+            self._detect_clue_events(state)
             self._publish_snapshot(state, pred)
-            self._auto_record(state, pred)
+            self._auto_record(state, pred, shot)
 
-    def _auto_record(self, state: MatchState, pred: Optional[PredictionResult]) -> None:
+    def _auto_record(
+        self, state: MatchState, pred: Optional[PredictionResult], shot: Optional[str] = None
+    ) -> None:
         """自动记录：进入拍卖开新局，玩法变化写一轮快照，结算页等待记账后收尾。"""
         if state.screen_type == "debrief":
             # 绝不能在这里 abandon_current()：那会让结算新建一个 rounds=[] 的空局，
@@ -179,8 +283,25 @@ class AppEngine:
                 )
         if not self.recorder.has_current():
             self.recorder.start_match(self.catalog.venue, self.catalog.entry_fee)
+            # 新局：重置留档去重状态，保证第一轮一定存图
+            self._shot_key = None
+            self._clue_cards_sig = None
+            self._clue_field_seen = 0
+            self._last_clue_cost = state.clue_cost_spent
             log(f"新对局开始 venue={self.catalog.venue} 入场费={self.catalog.entry_fee} id={self.recorder.current.match_id}")
         total_cost = pred.total_cost if pred else self.catalog.entry_fee + state.clue_cost_spent
+        decision = (
+            {
+                "verdict": pred.verdict,
+                "should_bid": pred.should_bid,
+                "safe_bid": pred.safe_bid,
+                "breakeven": pred.breakeven_price,
+                "expected_total": pred.expected_total,
+                "profit_prob_now": pred.profit_prob_now,
+            }
+            if pred
+            else {}
+        )
         written = self.recorder.snapshot(
             round_num=state.round_num,
             phase=state.phase,
@@ -190,6 +311,12 @@ class AppEngine:
             clue_cost_spent=state.clue_cost_spent,
             total_cost=total_cost,
             prediction=(pred.model_dump() if pred else {}),
+            shot=shot,
+            candidate_clues=[c.model_dump() for c in state.candidate_clues],
+            ref_min=state.clues.ref_min,
+            ref_max=state.clues.ref_max,
+            decision=decision,
+            force=bool(shot),  # 有截图的那一帧必须落一条，便于按图复盘
         )
         if written:
             c = state.clues
@@ -279,6 +406,10 @@ class AppEngine:
             self._seen_debrief = False
             self._debrief_sig = None
             self._debrief_hits = 0
+            self._shot_key = None
+            self._clue_cards_sig = None
+            self._clue_field_seen = 0
+            self._last_clue_cost = 0
             self.tracker.reset()
             self._publish_snapshot(self.tracker.state, None)
 
@@ -541,6 +672,73 @@ def get_record_stats():
 @app.get("/api/records/calibration")
 def get_calibration():
     return engine.recorder.calibration()
+
+
+@app.get("/shots/{match_id}/{filename}")
+def get_shot(match_id: str, filename: str):
+    """轮次截图（data/shots/{match_id}/{filename}）。"""
+    safe_dir = Path(match_id).name
+    safe_file = Path(filename).name
+    path = engine.recorder.shots_dir / safe_dir / safe_file
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="截图不存在")
+    return FileResponse(str(path))
+
+
+@app.get("/api/rounds/{match_id}")
+def get_match_rounds(match_id: str):
+    """一局的完整回放：每轮截图 + 当时的识别内容 + 决策 + 线索事件。"""
+    rec = None
+    current = engine.recorder.current
+    if current is not None and current.match_id == match_id:
+        rec = current  # 进行中的局还没落盘，直接读内存
+    if rec is None:
+        recs = engine.recorder.read_all(limit=500)
+        rec = next((r for r in recs if r.match_id == match_id), None)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="对局不存在")
+
+    def quality_counts(items: list) -> dict:
+        out: dict = {}
+        for it in items:
+            q = it.get("quality")
+            if q:
+                out[str(q)] = out.get(str(q), 0) + 1
+        return out
+
+    rounds = []
+    for r in rec.rounds:
+        rounds.append(
+            {
+                "ts": r.ts,
+                "round_num": r.round_num,
+                "phase": r.phase,
+                "screen_type": r.screen_type,
+                "board_count": len(r.board_items),
+                "quality_counts": quality_counts(r.board_items),
+                "clue_cost_spent": r.clue_cost_spent,
+                "total_cost": r.total_cost,
+                "ref_min": r.ref_min,
+                "ref_max": r.ref_max,
+                "shot_url": f"/shots/{r.shot}" if r.shot else None,
+                "candidate_clues": r.candidate_clues,
+                "decision": r.decision,
+                "prediction": {
+                    k: r.prediction.get(k)
+                    for k in ("expected_total", "p10", "p50", "breakeven_price", "safe_bid", "verdict")
+                    if k in r.prediction
+                },
+            }
+        )
+    return {
+        "match_id": rec.match_id,
+        "venue": rec.venue,
+        "entry_fee": rec.entry_fee,
+        "status": rec.status,
+        "settlement": rec.settlement.model_dump() if rec.settlement else None,
+        "rounds": rounds,
+        "clue_events": [e.model_dump() for e in engine.recorder.read_clue_events(match_id=match_id)],
+    }
 
 
 @app.get("/api/logs")
