@@ -118,6 +118,9 @@ class BoardVisionParser:
     ) -> None:
         # Limit ONNXRuntime CPU threads so OCR never hogs all cores or hurts game FPS
         self.ocr = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1)
+        # 本帧所有 OCR 调用的原始输出（ROI + 文本 + 置信度），供阶段诊断落盘。
+        # 只保留最后一帧，内存开销很小（每帧几十条）。
+        self.last_ocr: List[dict] = []
         self.templates: Dict[int, np.ndarray] = {}
         for cid, fname in TEMPLATE_FILES.items():
             p = template_dir / fname
@@ -497,17 +500,27 @@ class BoardVisionParser:
     def _ocr_roi(self, frame_bgr: np.ndarray, x0: int, y0: int, x1: int, y1: int):
         crop = _crop_scaled(frame_bgr, x0, y0, x1, y1)
         res, _ = self.ocr(crop)
+        # 记录原始 OCR 输出（含低置信度），便于事后判断是「没读到」还是「读错」
+        raw_items = [
+            {"t": str(t).strip(), "s": round(float(sc), 3)} for _box, t, sc in (res or [])
+        ]
         if not res:
+            self.last_ocr.append({"roi": [x0, y0, x1, y1], "raw": raw_items, "kept": 0})
             return []
         h, w = frame_bgr.shape[:2]
         sx, sy = REF_W / w, REF_H / h
         out = []
+        kept_items = []
         for box, txt, score in res:
             if score < 0.55:
                 continue
             bx = x0 + (min(p[0] for p in box) + max(p[0] for p in box)) * 0.5 * sx
             by = y0 + (min(p[1] for p in box) + max(p[1] for p in box)) * 0.5 * sy
             out.append((bx, by, txt.strip(), float(score)))
+            kept_items.append({"t": txt.strip(), "x": round(bx, 1), "y": round(by, 1), "s": round(float(score), 3)})
+        self.last_ocr.append(
+            {"roi": [x0, y0, x1, y1], "raw": raw_items, "kept": len(kept_items), "items": kept_items}
+        )
         return out
 
     def _looks_like_auction_ui(self, frame_bgr: np.ndarray) -> bool:
@@ -1135,6 +1148,7 @@ class MatchStateTracker:
 
     def update(self, frame_bgr: np.ndarray) -> MatchState:
         now = time.time()
+        self.parser.last_ocr = []  # 每帧重置，诊断只取本帧的 OCR
         changed = self._frame_changed(frame_bgr)
         # Skip heavy OCR/parsing if already in auction and screen hasn't changed
         if self.state.in_auction and not changed:

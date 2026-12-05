@@ -34,8 +34,9 @@ class RoundSnapshot(BaseModel):
     clue_cost_spent: int = 0
     total_cost: int = 0
     prediction: Dict[str, Any] = Field(default_factory=dict)
-    # 复盘用：该帧截图（相对本局目录的路径，如 "shots/r1_buy_183000.jpg"）
+    # 复盘用：该帧截图与诊断（相对本局目录的路径）
     shot: Optional[str] = None
+    diag: Optional[str] = None
     candidate_clues: List[dict] = Field(default_factory=list)
     ref_min: Optional[int] = None
     ref_max: Optional[int] = None
@@ -287,6 +288,7 @@ class MatchRecorder:
         prediction: Dict[str, Any],
         force: bool = False,
         shot: Optional[str] = None,
+        diag: Optional[str] = None,
         candidate_clues: Optional[List[dict]] = None,
         ref_min: Optional[int] = None,
         ref_max: Optional[int] = None,
@@ -324,6 +326,7 @@ class MatchRecorder:
                     total_cost=total_cost,
                     prediction=prediction,
                     shot=shot,
+                    diag=diag,
                     candidate_clues=candidate_clues or [],
                     ref_min=ref_min,
                     ref_max=ref_max,
@@ -557,6 +560,26 @@ class MatchRecorder:
                 try:
                     with zipfile.ZipFile(z) as zf:
                         name = f"{match_id}/shots/{filename}"
+                        if name in zf.namelist():
+                            return zf.read(name)
+                except Exception:
+                    continue
+            return None
+
+    def read_diag(self, match_id: str, filename: str) -> Optional[bytes]:
+        """读取阶段诊断 JSON（支持本局目录与归档 zip）。"""
+        filename = Path(filename).name
+        with self._lock:
+            p = self._match_dir(match_id) / "diagnostics" / filename
+            if p.exists():
+                try:
+                    return p.read_bytes()
+                except Exception:
+                    return None
+            for z in sorted(self.archive_dir.glob("batch-*.zip")):
+                try:
+                    with zipfile.ZipFile(z) as zf:
+                        name = f"{match_id}/diagnostics/{filename}"
                         if name in zf.namelist():
                             return zf.read(name)
                 except Exception:

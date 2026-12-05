@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import atexit
+import json
 import logging
 import queue
 import threading
@@ -165,6 +166,90 @@ class AppEngine:
             log(f"截图保存失败：{exc}", logging.WARNING)
             return None
 
+    def _save_diagnostics(
+        self, state: MatchState, pred: Optional[PredictionResult], shot: Optional[str]
+    ) -> Optional[str]:
+        """把这一阶段「OCR 读到什么 → 解析成什么 → 怎么决策」完整落一份 JSON。"""
+        if not shot or not self.recorder.has_current():
+            return None
+        match_id = self.recorder.current.match_id
+        folder = self.recorder.matches_dir / match_id / "diagnostics"
+        name = f"{Path(shot).stem}.json"
+        parser = getattr(self.tracker, "parser", None)
+        quality_counts: dict = {}
+        for it in state.board_items:
+            if it.quality:
+                quality_counts[str(it.quality)] = quality_counts.get(str(it.quality), 0) + 1
+        pd = pred.model_dump() if pred else {}
+        payload = {
+            "ts": time.time(),
+            "match_id": match_id,
+            "round_num": state.round_num,
+            "phase": state.phase,
+            "screen_type": state.screen_type,
+            "shot": shot,
+            # 1) OCR 原始层：每个 ROI 的文本、坐标、置信度（含被过滤的低分项）
+            "ocr": list(getattr(parser, "last_ocr", []) or []),
+            # 2) 解析层：盘面物品、线索、参考区间、候选卡
+            "parsed": {
+                "ref_min": state.clues.ref_min,
+                "ref_max": state.clues.ref_max,
+                "board_count": len(state.board_items),
+                "quality_counts": quality_counts,
+                "board_items": [
+                    {
+                        "r": [it.r0, it.c0, it.r1, it.c1],
+                        "q": it.quality,
+                        "cat": it.category_id,
+                        "cells": it.cells,
+                        "full": it.is_full_info,
+                        "outline": it.has_outline,
+                    }
+                    for it in state.board_items
+                ],
+                "clues": state.clues.model_dump(),
+                "candidate_clues": [c.model_dump() for c in state.candidate_clues],
+                "venue": self.catalog.venue,
+                "detected_venue": getattr(self.tracker, "detected_venue", None),
+                "clue_cost_spent": state.clue_cost_spent,
+            },
+            # 3) 决策层：预测明细与处理说明
+            "prediction": (
+                {
+                    k: pd.get(k)
+                    for k in (
+                        "expected_total", "median_total", "p10", "p50", "p90",
+                        "breakeven_price", "safe_bid", "total_cost", "verdict",
+                        "should_bid", "profit_prob_now", "unknown_cells", "unknown_expected",
+                    )
+                }
+                if pd
+                else {}
+            ),
+            "decision": (
+                {
+                    "verdict": pd.get("verdict"),
+                    "should_bid": pd.get("should_bid"),
+                    "safe_bid": pd.get("safe_bid"),
+                    "breakeven": pd.get("breakeven_price"),
+                    "expected_total": pd.get("expected_total"),
+                }
+                if pd
+                else {}
+            ),
+            "notes": list(pd.get("notes") or []),
+            "item_estimates": pd.get("item_estimates") or [],
+        }
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_text(
+                json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8"
+            )
+            return f"diagnostics/{name}"
+        except Exception as exc:
+            log(f"诊断保存失败：{exc}", logging.WARNING)
+            return None
+
     @staticmethod
     def _clue_field_count(clues) -> int:
         n = 1 if clues.total_items else 0
@@ -227,10 +312,17 @@ class AppEngine:
             sig = (state.screen_type, state.phase, state.round_num)
             if sig != self._last_state_sig:
                 self._last_state_sig = sig
+                qc: dict = {}
+                for it in state.board_items:
+                    if it.quality:
+                        qc[str(it.quality)] = qc.get(str(it.quality), 0) + 1
                 log(
                     f"阶段变化 screen={sig[0]} phase={sig[1]} round={sig[2]} "
-                    f"盘面={len(state.board_items)} 候选线索={len(state.candidate_clues)} "
-                    f"场馆={getattr(self.tracker, 'detected_venue', None) or self.catalog.venue}"
+                    f"盘面={len(state.board_items)} 品质={qc or '-'} "
+                    f"候选线索={len(state.candidate_clues)} "
+                    f"ref={state.clues.ref_min}~{state.clues.ref_max} "
+                    f"场馆={getattr(self.tracker, 'detected_venue', None) or self.catalog.venue} "
+                    f"(诊断: diagnostics/{sig[2]}_{PHASE_SLUG.get(sig[1], 'x')}*.json)"
                 )
             pred = self.last_prediction
             # 场馆自动识别：OCR 到新场馆且与当前不同则切换先验（用户手动切换仍优先）
@@ -250,14 +342,19 @@ class AppEngine:
                     except queue.Empty:
                         pass
                     self._pred_queue.put_nowait(state.model_copy(deep=True))
-            # 留档：每轮/每阶段首张截图 + 线索事件
+            # 留档：每轮/每阶段首张截图 + 诊断 JSON + 线索事件
             shot = self._maybe_save_shot(frame_bgr, state)
+            diag = self._save_diagnostics(state, pred, shot) if shot else None
             self._detect_clue_events(state)
             self._publish_snapshot(state, pred)
-            self._auto_record(state, pred, shot)
+            self._auto_record(state, pred, shot, diag)
 
     def _auto_record(
-        self, state: MatchState, pred: Optional[PredictionResult], shot: Optional[str] = None
+        self,
+        state: MatchState,
+        pred: Optional[PredictionResult],
+        shot: Optional[str] = None,
+        diag: Optional[str] = None,
     ) -> None:
         """自动记录：进入拍卖开新局，玩法变化写一轮快照，结算页等待记账后收尾。"""
         if state.screen_type == "debrief":
@@ -313,6 +410,7 @@ class AppEngine:
             total_cost=total_cost,
             prediction=(pred.model_dump() if pred else {}),
             shot=shot,
+            diag=diag,
             candidate_clues=[c.model_dump() for c in state.candidate_clues],
             ref_min=state.clues.ref_min,
             ref_max=state.clues.ref_max,
@@ -682,6 +780,15 @@ def get_calibration():
     return engine.recorder.calibration()
 
 
+@app.get("/diagnostics/{match_id}/{filename}")
+def get_diagnostics(match_id: str, filename: str):
+    """阶段诊断 JSON：OCR 原文 + 解析结果 + 决策依据。"""
+    data = engine.recorder.read_diag(Path(match_id).name, Path(filename).name)
+    if not data:
+        raise HTTPException(status_code=404, detail="诊断不存在")
+    return Response(content=data, media_type="application/json")
+
+
 @app.get("/shots/{match_id}/{filename}")
 def get_shot(match_id: str, filename: str):
     """轮次截图：支持本局目录与归档 zip。"""
@@ -721,6 +828,9 @@ def get_match_rounds(match_id: str):
                 "ref_min": r.ref_min,
                 "ref_max": r.ref_max,
                 "shot_url": f"/shots/{rec.match_id}/{Path(r.shot).name}" if r.shot else None,
+                "diag_url": (
+                    f"/diagnostics/{rec.match_id}/{Path(r.diag).name}" if r.diag else None
+                ),
                 "candidate_clues": r.candidate_clues,
                 "decision": r.decision,
                 "prediction": {
