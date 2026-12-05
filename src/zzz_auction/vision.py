@@ -515,13 +515,20 @@ class BoardVisionParser:
 
     def parse_bid_panel(self, frame_bgr: np.ndarray, state) -> None:
         """解析出价面板：我的出价、加价档位（-25万/+25万/+100万）、可出价次数。"""
-        for _, _, t, _ in self._ocr_roi(frame_bgr, *ROI_MY_BID):
+        bid_items = self._ocr_roi(frame_bgr, *ROI_MY_BID)
+        for i, (_bx, _by, t, _sc) in enumerate(bid_items):
             m = re.search(r"我的出价[：:]\s*([\d,]+)", t.replace(" ", ""))
-            if m:
-                val = _parse_int(m.group(1))
-                if val is not None:
-                    state.current_bid = int(val)
-                break
+            if not m:
+                continue
+            val = _parse_int(m.group(1))
+            if val is not None and val >= 10000:
+                state.current_bid = int(val)
+            elif i + 1 < len(bid_items):
+                # OCR 会把「250,000」拆成「我的出价：2」+「250,000」，取紧随的纯数字
+                nxt = re.sub(r"[^\d]", "", bid_items[i + 1][2])
+                if nxt:
+                    state.current_bid = int(nxt)
+            break
         steps: List[int] = []
         for _, _, t, _ in self._ocr_roi(frame_bgr, *ROI_BID_STEPS):
             for m in re.finditer(r"([+-])\s*([\d,]+)", t.replace(" ", "")):
