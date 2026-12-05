@@ -73,24 +73,23 @@ class AuctionPredictor:
     def _estimate_box_cell_bounds(
         self, board_items: List[BoardItem], clues: AggregateClues
     ) -> Tuple[int, int]:
-        """Estimate [min_total_cells, max_total_cells] using tight-packing rule."""
-        # User rule: 12x10 grid, tightly packed top-to-bottom, left-to-right,
-        # tail leaves at most ~2 rows empty => typically 96..120 cells.
-        min_cells = 96
+        """Estimate [min_total_cells, max_total_cells].
+
+        原先硬编码「至少 96 格」是基于「盲盒紧凑填满」的假设，但实测有多局盘面
+        只占 40~70 格（大片深色空格），继续按下限 96 估会凭空多出几十格未知物品，
+        导致期望被系统性抬高（实测 +73%/+30%）。
+        现在改为以「实际识别占格」为基准，只留少量未揭示余量。
+        """
+        min_cells = 0
         max_cells = BOARD_CELLS
 
-        # From furthest revealed item position
         if board_items:
-            max_r = max(it.r1 for it in board_items)
-            max_c_at_max_r = max(it.c1 for it in board_items if it.r1 == max_r)
-            # Tightly packed row-major: everything before (max_r, max_c_at_max_r) is filled
-            # Be slightly conservative (-6) in case a tall item sticks down into max_r
-            packed_floor = max_r * BOARD_COLS + (max_c_at_max_r + 1) - 6
-            min_cells = max(min_cells, min(BOARD_CELLS, packed_floor))
-
             revealed_solid = sum(it.cells for it in board_items if it.has_outline)
             revealed_dashed = sum(1 for it in board_items if not it.has_outline)
-            min_cells = max(min_cells, min(BOARD_CELLS, revealed_solid + revealed_dashed))
+            revealed = min(BOARD_CELLS, revealed_solid + revealed_dashed)
+            min_cells = revealed
+            # 留一点未揭示余量，但不再假设补齐到 96
+            max_cells = min(BOARD_CELLS, max(revealed + 6, int(round(revealed * 1.15))))
 
         # From sum of known quality/category total_cells clues
         q_cell_sum = sum(
@@ -100,6 +99,10 @@ class AuctionPredictor:
             s.total_cells for s in clues.by_category.values() if s.total_cells is not None
         )
         min_cells = max(min_cells, min(BOARD_CELLS, q_cell_sum), min(BOARD_CELLS, c_cell_sum))
+        if min_cells <= 0:
+            # 完全没识别到物品（画面异常）时退回旧假设
+            return 96, BOARD_CELLS
+        max_cells = max(max_cells, min_cells)
         return min_cells, max_cells
 
     def _pick(self, p: np.ndarray, n: int) -> int:
@@ -403,7 +406,8 @@ class AuctionPredictor:
         for s in range(n_sim):
             # Sample target total occupied cells in [min_box_cells, max_box_cells]
             if min_box_cells < max_box_cells:
-                mode_c = min(max_box_cells, max(min_box_cells, 110))
+                # 峰值贴近实际识别占格，而不是固定 110
+                mode_c = min(max_box_cells, max(min_box_cells, min_box_cells + 4))
                 target_box = int(round(self.rng.triangular(min_box_cells, mode_c, max_box_cells)))
             else:
                 target_box = max_box_cells
@@ -563,7 +567,13 @@ class AuctionPredictor:
                     sigma = max(50000.0, 0.15 * clues.ref_max)
                     log_w -= 0.5 * ((total_v - clues.ref_max) / sigma) ** 2
 
-            sim_totals[s] = max(float(clues.ref_min or 0), total_v)
+            # 游戏给的参考区间是官方口径：低于下限不可能、高于上限也不合理
+            lo = float(clues.ref_min or 0)
+            hi = float(clues.ref_max or 0)
+            total_v = max(lo, total_v)
+            if hi > 0:
+                total_v = min(hi, total_v)
+            sim_totals[s] = total_v
             sim_knowns[s] = k_val
             sim_unknowns[s] = max(0.0, sim_totals[s] - k_val)
             sim_weights[s] = math.exp(max(-30.0, log_w))
