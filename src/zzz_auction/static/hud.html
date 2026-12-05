@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>拍卖大亨 HUD</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+    /* 实色打底：WebView 不支持逐像素透明，圆角外露的部分用同色填平 */
+    background: #0b0e14;
+    color: #eef2f8;
+    overflow: hidden;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  .hud {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    background: linear-gradient(160deg, rgba(13,16,24,0.93), rgba(10,12,18,0.86));
+    border: 1px solid rgba(245,183,47,0.28);
+    border-radius: 12px;
+    box-shadow: 0 10px 34px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.05);
+    overflow: hidden;
+  }
+
+  /* ---- 顶栏（拖拽区） ---- */
+  .bar {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 8px 6px 10px;
+    background: rgba(245,183,47,0.09);
+    border-bottom: 1px solid rgba(255,255,255,0.06);
+    cursor: move; flex: 0 0 auto;
+  }
+  .grip { color: #f5b72f; font-size: 12px; letter-spacing: 1px; opacity: .85; }
+  .dot {
+    width: 7px; height: 7px; border-radius: 50%; background: #556070;
+    flex: 0 0 auto; transition: .2s;
+  }
+  .dot.live { background: #22c55e; box-shadow: 0 0 7px #22c55e; }
+  .dot.auction { background: #f5b72f; box-shadow: 0 0 7px #f5b72f; }
+  .venue {
+    font-size: 10px; font-weight: 700; color: #f5b72f;
+    background: rgba(245,183,47,0.14);
+    border: 1px solid rgba(245,183,47,0.38);
+    border-radius: 4px; padding: 1px 5px; flex: 0 0 auto;
+    cursor: pointer; white-space: nowrap;
+  }
+  .venue:hover { background: rgba(245,183,47,0.28); }
+  .phase {
+    font-size: 11px; color: #c9d3e2; flex: 1 1 auto;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tools { display: flex; gap: 4px; flex: 0 0 auto; }
+  .tbtn {
+    min-width: 30px; height: 20px; line-height: 1; white-space: nowrap;
+    background: rgba(255,255,255,0.07); color: #cbd5e1;
+    border: 1px solid rgba(255,255,255,0.1); border-radius: 5px;
+    font-size: 10.5px; cursor: pointer; padding: 0 4px;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .tbtn:hover { border-color: #f5b72f; color: #f5b72f; }
+  .tbtn.on { background: #f5b72f; color: #14161c; border-color: #f5b72f; font-weight: 700; }
+
+  /* ---- 主体 ---- */
+  .body { padding: 8px 10px 9px; flex: 1 1 auto; display: flex; flex-direction: column; gap: 6px; }
+
+  .hero { display: flex; align-items: baseline; gap: 8px; }
+  .hero-label { font-size: 10.5px; color: #93a1b5; letter-spacing: .5px; }
+  .hero-val {
+    font-size: 30px; font-weight: 800; color: #f5b72f;
+    font-variant-numeric: tabular-nums; line-height: 1.05;
+    text-shadow: 0 2px 10px rgba(245,183,47,0.25);
+  }
+  .hero-unit { font-size: 12px; color: #f5b72f; opacity: .7; }
+
+  .row2 { display: flex; gap: 6px; }
+  .box {
+    flex: 1; background: rgba(255,255,255,0.045);
+    border: 1px solid rgba(255,255,255,0.07);
+    border-radius: 7px; padding: 5px 7px; min-width: 0;
+  }
+  .box .k { font-size: 10px; color: #8b98ac; }
+  .box .v {
+    font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .v.green { color: #4ade80; }
+  .v.blue { color: #7dd3fc; }
+
+  /* ---- 迷你盘面 ---- */
+  .mini-wrap { display: flex; align-items: center; gap: 8px; }
+  .mini {
+    display: grid; grid-template-columns: repeat(12, 4px);
+    grid-auto-rows: 4px; gap: 1px; flex: 0 0 auto;
+  }
+  .mc { background: rgba(255,255,255,0.07); border-radius: 1px; }
+  .mc.q1 { background: #3cb371; } .mc.q2 { background: #3b82f6; }
+  .mc.q3 { background: #a855f7; } .mc.q4 { background: #eab308; }
+  .mc.q5 { background: #ef4444; } .mc.q0 { background: #94a3b8; }
+  .mc.dashed { opacity: .42; }
+  .mini-side { font-size: 9.5px; color: #8b98ac; line-height: 1.5; }
+  .mini-side b { color: #cbd5e1; font-weight: 600; }
+
+  .foot {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 9.5px; color: #6b7789; margin-top: auto;
+  }
+  .keys {
+    text-align: center; font-size: 9px; color: #5d6879;
+    padding-top: 3px; border-top: 1px solid rgba(255,255,255,0.05);
+  }
+  .keys.move { color: #f5b72f; font-weight: 700; }
+  .warn { color: #fbbf24; }
+
+  /* ---- 出价警报条：出价阶段出现的超大醒目提示 ---- */
+  .alert {
+    display: none; flex-direction: column; gap: 3px;
+    padding: 8px 10px; border-radius: 9px;
+    border: 2px solid #22c55e;
+    background: linear-gradient(135deg, rgba(34,197,94,0.18), rgba(34,197,94,0.05));
+    box-shadow: 0 0 18px rgba(34,197,94,0.28), inset 0 0 12px rgba(34,197,94,0.08);
+    transition: border-color .2s, background .2s;
+  }
+  .alert.show { display: flex; }
+  .alert.careful { border-color:#fbbf24; background:linear-gradient(135deg,rgba(251,191,36,0.18),rgba(251,191,36,0.05)); box-shadow:0 0 18px rgba(251,191,36,0.28); }
+  .alert.stop { border-color:#ef4444; background:linear-gradient(135deg,rgba(239,68,68,0.18),rgba(239,68,68,0.05)); box-shadow:0 0 18px rgba(239,68,68,0.28); }
+  .alert-top { display:flex; align-items:center; justify-content:space-between; }
+  .alert-title { font-size: 11px; font-weight:700; letter-spacing:1px; color:#22c55e; }
+  .alert.careful .alert-title { color:#fbbf24; }
+  .alert.stop .alert-title { color:#ef4444; }
+  .alert-now { font-size: 10px; color:#c9d3e2; font-variant-numeric:tabular-nums; }
+  .alert-num {
+    font-size: 40px; font-weight: 900; color: #4ade80; line-height: 1;
+    font-variant-numeric: tabular-nums; text-shadow: 0 2px 16px rgba(74,222,128,0.4);
+  }
+  .alert.careful .alert-num { color:#fbbf24; text-shadow:0 2px 16px rgba(251,191,36,0.4); }
+  .alert.stop .alert-num { color:#ef4444; text-shadow:0 2px 16px rgba(239,68,68,0.4); }
+  .alert-num small { font-size: 16px; font-weight:700; opacity:.8; margin-left:3px; }
+  .alert-sub { font-size: 10px; color:#8b98ac; }
+  .alert.pulse { animation: pulse 1.1s ease-in-out infinite; }
+  @keyframes pulse { 0%,100%{ box-shadow:0 0 14px rgba(34,197,94,.22);} 50%{ box-shadow:0 0 26px rgba(34,197,94,.6);} }
+  .alert.careful.pulse { animation: pulseY 1.1s ease-in-out infinite; }
+  .alert.stop.pulse { animation: pulseR 1.1s ease-in-out infinite; }
+  @keyframes pulseY { 0%,100%{ box-shadow:0 0 14px rgba(251,191,36,.22);} 50%{ box-shadow:0 0 26px rgba(251,191,36,.6);} }
+  @keyframes pulseR { 0%,100%{ box-shadow:0 0 14px rgba(239,68,68,.22);} 50%{ box-shadow:0 0 26px rgba(239,68,68,.6);} }
+
+  /* ---- 线索购买推荐条 ---- */
+  .clues { display:none; flex-direction:column; gap:4px; }
+  .clues.show { display:flex; }
+  .clue-hint { font-size:11px; font-weight:700; letter-spacing:.5px; color:#f5b72f; margin-bottom:1px; }
+  .clue-row {
+    display:flex; align-items:center; gap:6px; padding:4px 6px; border-radius:6px;
+    background:rgba(255,255,255,0.045); border:1px solid rgba(255,255,255,0.07);
+  }
+  .clue-row.best { background:rgba(245,183,47,0.14); border-color:rgba(245,183,47,0.5); }
+  .clue-badge {
+    font-size:9px; font-weight:800; padding:1px 4px; border-radius:3px;
+    background:#334155; color:#cbd5e1; flex:0 0 auto; min-width:14px; text-align:center;
+  }
+  .clue-row.best .clue-badge { background:#f5b72f; color:#14161c; }
+  .clue-main { flex:1 1 auto; min-width:0; }
+  .clue-desc { font-size:10px; color:#eef2f8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .clue-meta { font-size:9px; color:#8b98ac; }
+  .clue-verdict { font-size:10px; font-weight:700; flex:0 0 auto; }
+  .cv-best { color:#4ade80; } .cv-ok { color:#7dd3fc; } .cv-mid { color:#fbbf24; } .cv-no { color:#64748b; }
+
+  /* ---- 结算页：闭环记账提示 ---- */
+  .settle {
+    display:none; flex-direction:column; gap:3px;
+    padding:8px 10px; border-radius:9px;
+    border:2px solid #f5b72f;
+    background:linear-gradient(135deg, rgba(245,183,47,0.18), rgba(245,183,47,0.05));
+    box-shadow:0 0 18px rgba(245,183,47,0.28);
+  }
+  .settle.show { display:flex; }
+  .settle-title { font-size:12px; font-weight:800; color:#f5b72f; }
+  .settle-sub { font-size:10px; color:#cbd5e1; }
+  .settle-sub kbd {
+    background:rgba(255,255,255,0.12); border:1px solid rgba(255,255,255,0.2);
+    border-radius:3px; padding:0 3px; font-family:inherit; color:#fff;
+  }
+  .settle-msg { font-size:10px; color:#4ade80; min-height:12px; }
+  .settle-msg.warn { color:#fbbf24; }
+
+  /* 静音按钮 */
+  .tbtn.muted { opacity:.5; }
+</style>
+</head>
+<body>
+<div class="hud">
+  <div class="bar" id="dragBar">
+    <span class="grip">⠿</span>
+    <span class="dot" id="dot"></span>
+    <span class="venue" id="venue" title="点击切换场次">--</span>
+    <span class="phase" id="phase">等待进入拍卖…</span>
+    <span class="tools">
+      <button class="tbtn" id="btnSound" title="提示音开关 (Ctrl+Alt+S)">♪</button>
+      <button class="tbtn" id="btnThrough" title="鼠标穿透 (Ctrl+Alt+O)">穿透</button>
+      <button class="tbtn" id="btnOpacity" title="调节透明度 (Ctrl+Alt+↑ / ↓)">◐</button>
+      <button class="tbtn" id="btnHide" title="隐藏 HUD (Ctrl+Alt+H)">—</button>
+    </span>
+  </div>
+
+  <div class="body">
+    <!-- 结算页：提醒一键记账，闭环不漏 -->
+    <div class="settle" id="settle">
+      <div class="settle-title" id="settleTitle">本局结束 · 已记录 <span id="settleRounds">0</span> 轮过程</div>
+      <div class="settle-sub" id="settleHint">正在自动记账…</div>
+      <div class="settle-msg" id="settleMsg"></div>
+    </div>
+
+    <!-- 出价阶段：超大醒目提示（不用切出来看） -->
+    <div class="alert" id="alert">
+      <div class="alert-top">
+        <span class="alert-title" id="alertTitle">可以出价</span>
+        <span class="alert-now" id="alertNow">当前价 --</span>
+      </div>
+      <div class="alert-num" id="alertNum">--<small>万</small></div>
+      <div class="alert-sub" id="alertSub">超过此价就是给对手送钱</div>
+    </div>
+
+    <!-- 线索购买阶段：推荐买哪条 -->
+    <div class="clues" id="clues">
+      <div class="clue-hint" id="clueHint">线索推荐</div>
+      <div id="clueList"></div>
+    </div>
+
+    <div class="hero">
+      <span class="hero-label">期望总价值</span>
+      <span class="hero-val" id="expected">--</span>
+      <span class="hero-unit" id="expectedUnit"></span>
+    </div>
+
+    <div class="row2">
+      <div class="box">
+        <div class="k">决策</div>
+        <div class="v green" id="verdict">--</div>
+      </div>
+      <div class="box">
+        <div class="k">最高出价(保守)</div>
+        <div class="v green" id="bid">--</div>
+      </div>
+    </div>
+
+    <div class="row2">
+      <div class="box">
+        <div class="k">保本价</div>
+        <div class="v" id="safe">--</div>
+      </div>
+      <div class="box">
+        <div class="k">总成本 (入场+线索)</div>
+        <div class="v" id="cost">--</div>
+      </div>
+    </div>
+
+    <div class="mini-wrap">
+      <div class="mini" id="mini"></div>
+      <div class="mini-side">
+        <div>已显露 <b id="itemCount">0</b> 件</div>
+        <div>参考下限 <b id="refMin">--</b></div>
+        <div id="clueCount">线索 0 条</div>
+      </div>
+    </div>
+
+    <div class="foot">
+      <span id="footMsg">待机</span>
+      <span id="footRec">📝 0 轮</span>
+      <span id="footLat"></span>
+    </div>
+    <div class="keys" id="keyHint">D 移动 · C 捕获 · E 记账 · O 穿透（均需 Ctrl+Alt）</div>
+  </div>
+</div>
+
+<script>
+const Q = {1:"C",2:"B",3:"A",4:"S",5:"Z"};
+const hasApi = () => !!(window.pywebview && window.pywebview.api);
+let VENUES = [];
+let CUR_VENUE = "";
+
+// ---- 提示音引擎（WebAudio，无需音频文件）----
+let audioCtx = null;
+let soundOn = true;
+try { soundOn = localStorage.getItem("zzz_sound") !== "0"; } catch (e) {}
+function beep(kind) {
+  if (!soundOn) return;
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    const now = audioCtx.currentTime;
+    // 不同事件不同音调：可出价=清脆双音，谨慎=单音，放弃/超价=低沉双音
+    const seq = kind === "go" ? [[880,0,0.09],[1320,0.11,0.12]]
+              : kind === "warn" ? [[520,0,0.13]]
+              : kind === "stop" ? [[300,0,0.16],[240,0.18,0.18]]
+              : [[660,0,0.07]];
+    for (const [freq, delay, dur] of seq) {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "sine"; osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, now + delay);
+      gain.gain.exponentialRampToValueAtTime(0.16, now + delay + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+      osc.connect(gain); gain.connect(audioCtx.destination);
+      osc.start(now + delay); osc.stop(now + delay + dur + 0.02);
+    }
+  } catch (e) {}
+}
+
+// 状态跟踪：只在关键状态变化时响，避免每秒都叫
+let LAST_SIGNAL = "";   // go / careful / stop
+let LAST_PHASE = "";
+let LAST_BEST_CLUE = "";
+
+function wan(n) {
+  if (n == null) return "--";
+  if (n >= 100000000) return (n / 100000000).toFixed(2) + "亿";
+  if (n >= 10000) return (n / 10000).toFixed(1) + "万";
+  return Math.round(n).toLocaleString("en-US");
+}
+function splitVal(n) {
+  // 主数字用"万"显示，单位单独拿出来放大
+  if (n == null) return ["--", ""];
+  if (n >= 10000) return [(n / 10000).toFixed(1), "万"];
+  return [Math.round(n).toLocaleString("en-US"), ""];
+}
+
+function renderMini(items) {
+  const grid = Array.from({length: 10}, () => Array.from({length: 12}, () => null));
+  for (const it of items) {
+    for (let r = it.r0; r <= it.r1; r++)
+      for (let c = it.c0; c <= it.c1; c++)
+        if (grid[r] && grid[r][c] !== undefined) grid[r][c] = it;
+  }
+  let html = "";
+  for (let r = 0; r < 10; r++) {
+    for (let c = 0; c < 12; c++) {
+      const it = grid[r][c];
+      if (!it) { html += '<div class="mc"></div>'; continue; }
+      const qc = it.quality ? "q" + it.quality : "q0";
+      const d = it.has_outline ? "" : " dashed";
+      html += `<div class="mc ${qc}${d}"></div>`;
+    }
+  }
+  document.getElementById("mini").innerHTML = html;
+}
+
+// 出价阶段：根据预测给出醒目提示 + 声音
+function renderAlert(st, pred) {
+  const el = document.getElementById("alert");
+  const inBid = st.in_auction && st.phase === "出价阶段";
+  if (!inBid || !pred) {
+    el.className = "alert";
+    LAST_SIGNAL = "";
+    return;
+  }
+  // 决策信号：保本价/保守价已扣成本，直接与当前价比较
+  const verdict = pred.verdict || "";
+  const signal = verdict === "放弃" || (pred.current_bid > 0 && pred.profit_prob_now < 0.15)
+    ? "stop" : (verdict === "谨慎" ? "careful" : "go");
+
+  el.className = "alert show " + (signal === "stop" ? "stop" : signal === "careful" ? "careful" : "") +
+                 " pulse";
+  const titles = {go:"✅ 可以出价", careful:"⚠️ 谨慎出价", stop:"⛔ 别出价 / 已超线"};
+  document.getElementById("alertTitle").textContent = titles[signal];
+  document.getElementById("alertNum").innerHTML = wan(pred.safe_bid) + "<small>万</small>";
+
+  if (pred.current_bid > 0) {
+    const over = pred.current_bid > pred.breakeven_price;
+    document.getElementById("alertNow").textContent =
+      `当前价 ${wan(pred.current_bid)} · 盈利概率 ${(pred.profit_prob_now*100).toFixed(0)}%` + (over ? " ⚠已过保本" : "");
+    document.getElementById("alertSub").textContent = over
+      ? "当前价已过保本线，再涨就是亏"
+      : `保本线 ${wan(pred.breakeven_price)} · 每低1万多赚1万`;
+  } else {
+    document.getElementById("alertNow").textContent = "当前价未录入";
+    document.getElementById("alertSub").textContent =
+      `保本 ${wan(pred.breakeven_price)} · 超过此价就是给对手送钱`;
+  }
+
+  // 只在信号变化时响一次（进入出价阶段、或信号升级）
+  if (signal !== LAST_SIGNAL) {
+    beep(signal === "go" ? "go" : signal === "careful" ? "warn" : "stop");
+    LAST_SIGNAL = signal;
+  }
+}
+
+// 线索购买阶段：3 张候选卡推荐
+function renderClues(st) {
+  const box = document.getElementById("clues");
+  const cards = st.candidate_clues || [];
+  const inClue = st.in_auction && (st.phase === "线索购买" || st.phase === "线索拍卖");
+  if (!inClue || !cards.length) {
+    box.className = "clues";
+    LAST_BEST_CLUE = "";
+    return;
+  }
+  box.className = "clues show";
+  // 按分数排序
+  const sorted = cards.slice().sort((a,b) => (b.score||0) - (a.score||0));
+  const best = sorted[0];
+  document.getElementById("clueHint").textContent =
+    `💰 线索推荐：买第 ${(best.slot||0)+1} 条（${best.verdict}）`;
+  let html = "";
+  for (const c of sorted) {
+    const isBest = c === best;
+    const cls = c.verdict === "强烈推荐" ? "cv-best" :
+                c.verdict === "推荐" ? "cv-ok" :
+                c.verdict === "一般" ? "cv-mid" : "cv-no";
+    const kinds = (c.kinds||[]).map(k => ({quality:"品质",category:"品类",outline:"轮廓",value:"价值",count:"数量",avg_value:"均价"}[k]||k)).join("+");
+    html += `<div class="clue-row${isBest ? " best" : ""}">
+      <span class="clue-badge">${(c.slot||0)+1}</span>
+      <div class="clue-main">
+        <div class="clue-desc">${c.desc||"--"}</div>
+        <div class="clue-meta">${kinds} · ${c.worth ? (c.worth/10000).toFixed(0)+"万价值" : "--"} · ${c.price ? (c.price/10000).toFixed(1)+"万" : "--"}</div>
+      </div>
+      <span class="clue-verdict ${cls}">${c.verdict||"--"}</span>
+    </div>`;
+  }
+  document.getElementById("clueList").innerHTML = html;
+  // 新一批候选卡出现时响一声
+  const sig = cards.map(c => c.desc).join("|");
+  if (sig !== LAST_BEST_CLUE) {
+    beep("clue");
+    LAST_BEST_CLUE = sig;
+  }
+}
+
+// 结算页：默认自动记账，这里只展示结果，不再要求按键
+function renderSettle(st, rec) {
+  const el = document.getElementById("settle");
+  const inDebrief = st.screen_type === "debrief" || !!(rec && rec.seen_debrief);
+  if (!inDebrief) { el.className = "settle"; return; }
+  el.className = "settle show";
+  const ls = rec && rec.last_settlement;
+  const fresh = ls && (Date.now() / 1000 - (ls.ts || 0) < 90);
+  const title = document.getElementById("settleTitle");
+  if (fresh && !(rec && rec.active)) {
+    const p = ls.net_profit || 0;
+    title.innerHTML = `✅ 已自动记账 · 净收益 <b style="color:${p >= 0 ? "#4ade80" : "#ef4444"}">${p >= 0 ? "+" : ""}${p.toLocaleString("en-US")}</b>`;
+    document.getElementById("settleHint").textContent =
+      `实际 ${(ls.actual_value || 0).toLocaleString("en-US")} · ${ls.won ? "已拍得" : "未拍得"} · 已写入记录`;
+  } else {
+    title.innerHTML = `本局结束 · 已记录 <span id="settleRounds">${(rec && rec.rounds) || 0}</span> 轮过程`;
+    document.getElementById("settleHint").textContent = "正在自动记账，稍等 2 秒…";
+  }
+}
+
+async function poll() {
+  try {
+    const res = await fetch("/api/state?t=" + Date.now(), { cache: "no-store" });
+    const d = await res.json();
+    const st = d.state || {}, pred = d.prediction, cap = d.capture || {}, rec = d.record || {};
+
+    // 原生热键反馈：移动模式/捕获开关/记账结果
+    let actionMsg = "", moveMode = false;
+    if (hasApi()) {
+      try {
+        const a = await window.pywebview.api.get_last_action();
+        if (a && a.msg && (Date.now() / 1000 - (a.ts || 0) < 5)) actionMsg = a.msg;
+        moveMode = await window.pywebview.api.get_move_mode();
+      } catch (e) {}
+    }
+    const keyHint = document.getElementById("keyHint");
+    keyHint.textContent = moveMode
+      ? "✥ 移动模式：拖顶栏或按方向键，再按 Ctrl+Alt+D 锁定"
+      : "D 移动 · C 捕获 · E 记账 · O 穿透（均需 Ctrl+Alt）";
+    keyHint.className = "keys" + (moveMode ? " move" : "");
+
+    const dot = document.getElementById("dot");
+    dot.className = "dot" + (st.in_auction ? " auction" : (cap.running ? " live" : ""));
+
+    // 场次徽章：不同场的品质先验和价值衰减不同，预测值会差一截，必须让用户看见
+    const meta = d.meta || {};
+    VENUES = meta.venues || VENUES;
+    CUR_VENUE = meta.venue || CUR_VENUE;
+    const vObj = VENUES.find(v => v.id === CUR_VENUE);
+    document.getElementById("venue").textContent = vObj ? vObj.name : "--";
+
+    document.getElementById("phase").textContent = st.in_auction
+      ? `第${st.round_num || "?"}回合 · ${st.phase || st.screen_type}`
+      : (cap.running ? "监控中 · 未进入拍卖" : "待机（未开始捕获）");
+
+    if (pred) {
+      const [v, u] = splitVal(pred.expected_total);
+      document.getElementById("expected").textContent = v;
+      document.getElementById("expectedUnit").textContent = u;
+      document.getElementById("bid").textContent = wan(pred.safe_bid);
+      document.getElementById("safe").textContent = wan(pred.breakeven_price);
+      document.getElementById("cost").textContent = wan(pred.total_cost);
+      const vd = document.getElementById("verdict");
+      vd.textContent = pred.verdict || "--";
+      vd.className = "v " + (pred.verdict === "放弃" ? "" : "green");
+      vd.style.color = pred.verdict === "放弃" ? "#ef4444" :
+                       (pred.verdict === "谨慎" ? "#fbbf24" : "");
+      document.getElementById("refMin").textContent =
+        pred.current_bid > 0
+          ? `当前价 ${wan(pred.current_bid)} · 盈利${(pred.profit_prob_now*100).toFixed(0)}%`
+          : (st.clues && st.clues.ref_min ? `参考 ${wan(st.clues.ref_min)}` : "--");
+      renderAlert(st, pred);
+    } else {
+      for (const id of ["expected","bid","safe","cost","verdict"]) {
+        document.getElementById(id).textContent = "--";
+      }
+      document.getElementById("expectedUnit").textContent = "";
+      renderAlert(st, null);
+    }
+
+    renderMini(st.board_items || []);
+    document.getElementById("itemCount").textContent = (st.board_items || []).length;
+
+    const cl = st.clues || {};
+    const nClue =
+      Object.keys(cl.by_quality || {}).length +
+      Object.keys(cl.by_category || {}).length +
+      Object.keys(cl.by_cell_size || {}).length +
+      (cl.total_items != null ? 1 : 0);
+    document.getElementById("clueCount").textContent = `线索 ${nClue} 条`;
+    renderClues(st);
+
+    document.getElementById("footMsg").textContent =
+      cap.last_error ? "⚠ " + String(cap.last_error).slice(0, 26) : (cap.running ? "运行中" : "未捕获");
+    document.getElementById("footMsg").className = cap.last_error ? "warn" : "";
+    if (actionMsg) document.getElementById("footMsg").textContent = actionMsg;
+    document.getElementById("footLat").textContent =
+      `识别 ${Math.round(cap.last_capture_ms || 0)}ms · 预测 ${Math.round(cap.last_predict_ms || 0)}ms`;
+
+    renderSettle(st, rec);
+    document.getElementById("footRec").textContent = `📝 ${rec.rounds || 0} 轮`;
+
+    // 热键记账的结果由原生层回调展示（只在最近 2 分钟内有效）
+    if (hasApi()) {
+      try {
+        const r = await window.pywebview.api.get_last_settle();
+        if (r && r.msg && (Date.now() / 1000 - (r.ts || 0) < 120)) {
+          const m = document.getElementById("settleMsg");
+          m.textContent = r.msg;
+          m.className = "settle-msg" + (String(r.msg).indexOf("⚠") === 0 ? " warn" : "");
+        }
+      } catch (e) {}
+    }
+  } catch (e) {
+    document.getElementById("footMsg").textContent = "⚠ 后端未连接";
+    document.getElementById("footMsg").className = "warn";
+  }
+  setTimeout(poll, 700);
+}
+
+// ---- 拖拽（交给原生窗口处理，比 JS 移动更跟手） ----
+document.getElementById("dragBar").addEventListener("mousedown", (e) => {
+  if (e.button !== 0) return;
+  if (e.target.closest(".tbtn") || e.target.closest(".venue")) return;
+  if (hasApi()) window.pywebview.api.begin_drag();
+});
+
+// ---- 场次徽章：点一下切到下一个场（富豪→新贵→大众→…） ----
+document.getElementById("venue").addEventListener("click", async () => {
+  if (!VENUES.length) return;
+  const idx = VENUES.findIndex(v => v.id === CUR_VENUE);
+  const next = VENUES[(idx + 1) % VENUES.length];
+  try {
+    await fetch("/api/venue", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({venue: next.id})
+    });
+    document.getElementById("venue").textContent = next.name;
+    CUR_VENUE = next.id;
+    setTimeout(poll, 120);
+  } catch (e) {}
+});
+
+// ---- 工具栏 ----
+const soundBtn = document.getElementById("btnSound");
+function refreshSoundBtn() {
+  soundBtn.classList.toggle("muted", !soundOn);
+  soundBtn.textContent = soundOn ? "♪" : "♪̸";
+}
+refreshSoundBtn();
+soundBtn.addEventListener("click", () => {
+  soundOn = !soundOn;
+  try { localStorage.setItem("zzz_sound", soundOn ? "1" : "0"); } catch (e) {}
+  refreshSoundBtn();
+  if (soundOn) beep("go");
+});
+document.getElementById("btnThrough").addEventListener("click", async () => {
+  if (!hasApi()) return;
+  const on = await window.pywebview.api.toggle_click_through();
+  document.getElementById("btnThrough").classList.toggle("on", !!on);
+});
+document.getElementById("btnOpacity").addEventListener("click", async () => {
+  if (!hasApi()) return;
+  await window.pywebview.api.cycle_opacity();
+});
+document.getElementById("btnHide").addEventListener("click", async () => {
+  if (hasApi()) window.pywebview.api.hide_hud();
+});
+
+// 让原生窗口高度自动贴合内容（不同 DPI/字体下都不会被裁切）
+let fitted = false;
+async function autoFit() {
+  if (!hasApi() || fitted) return;
+  const hud = document.querySelector(".hud");
+  const foot = document.querySelector(".foot");
+  if (!hud || !foot) return;
+  // flex 容器量 scrollHeight 不可靠，直接用最后一个子元素的底边
+  const hr = hud.getBoundingClientRect();
+  const fr = foot.getBoundingClientRect();
+  const h = Math.ceil(fr.bottom - hr.top) + 4;
+  if (h > 120) {
+    fitted = true;
+    try {
+      await window.pywebview.api.fit_height(h, window.devicePixelRatio || 1);
+    } catch (e) {}
+  }
+}
+
+window.addEventListener("pywebviewready", () => {
+  if (!hasApi()) return;
+  document.getElementById("btnThrough").classList.add("on");
+  setTimeout(autoFit, 350);
+  setTimeout(() => { fitted = false; autoFit(); }, 1400);
+});
+
+// Ctrl+Alt+S 切换提示音
+window.addEventListener("keydown", (e) => {
+  if (e.ctrlKey && e.altKey && (e.key === "s" || e.key === "S")) {
+    e.preventDefault();
+    soundBtn.click();
+  }
+});
+
+poll();
+</script>
+</body>
+</html>

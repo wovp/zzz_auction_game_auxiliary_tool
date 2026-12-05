@@ -1,0 +1,982 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ZZZ 拍卖大亨实时预测器</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --card: #181c26;
+      --border: #2a3040;
+      --text: #e8ecf4;
+      --muted: #8b95a8;
+      --accent: #f5b72f;
+      --accent-soft: rgba(245, 183, 47, 0.16);
+      --green: #3cb371;
+      --blue: #3b82f6;
+      --purple: #a855f7;
+      --gold: #eab308;
+      --red: #ef4444;
+      --grey: #64748b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px 20px;
+      min-height: 100vh;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 16px;
+    }
+    .title-group { display: flex; align-items: center; gap: 12px; }
+    .badge {
+      background: var(--accent);
+      color: #111;
+      font-weight: 800;
+      font-size: 12px;
+      padding: 3px 8px;
+      border-radius: 4px;
+      letter-spacing: 0.5px;
+    }
+    h1 { font-size: 20px; font-weight: 700; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    select, input, button {
+      background: #222736;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 11px;
+      font-size: 13px;
+      outline: none;
+    }
+    button { cursor: pointer; font-weight: 600; transition: 0.15s; }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: var(--accent); color: #111; border-color: var(--accent); }
+    button.primary:hover { filter: brightness(1.08); }
+    button.danger { background: #7f1d1d; border-color: #991b1b; color: #fecaca; }
+    .status-dot {
+      display: inline-block; width: 9px; height: 9px; border-radius: 50%;
+      background: #64748b; margin-right: 6px;
+    }
+    .status-dot.live { background: #22c55e; box-shadow: 0 0 8px #22c55e; }
+
+    .grid-layout {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 1100px) {
+      .grid-layout { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .card-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--muted);
+      margin-bottom: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    /* Prediction Hero */
+    .hero-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .metric {
+      background: #12151e;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+    }
+    .metric.highlight {
+      border-color: var(--accent);
+      background: linear-gradient(180deg, var(--accent-soft), #12151e);
+    }
+    .metric-label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .metric-val { font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .metric-val.accent { color: var(--accent); }
+    .metric-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+    /* Histogram */
+    .hist-wrap {
+      display: flex;
+      align-items: flex-end;
+      gap: 4px;
+      height: 110px;
+      padding: 10px 4px 4px;
+      background: #12151e;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+    .hist-bar {
+      flex: 1;
+      background: linear-gradient(180deg, var(--accent), #926710);
+      border-radius: 3px 3px 0 0;
+      min-height: 2px;
+      position: relative;
+      transition: height 0.25s ease;
+    }
+    .hist-bar:hover::after {
+      content: attr(data-tip);
+      position: absolute;
+      bottom: 100%;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #000;
+      color: #fff;
+      font-size: 11px;
+      padding: 3px 6px;
+      border-radius: 4px;
+      white-space: nowrap;
+      z-index: 10;
+    }
+    .hist-axis {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 6px;
+    }
+
+    /* 12x10 Board Preview */
+    .board-grid {
+      display: grid;
+      grid-template-columns: repeat(12, 1fr);
+      gap: 3px;
+      background: #0b0d12;
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      aspect-ratio: 12 / 10;
+    }
+    .cell {
+      background: #171a22;
+      border-radius: 3px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 700;
+      color: rgba(255,255,255,0.92);
+      user-select: none;
+      position: relative;
+    }
+    .cell.q1 { background: rgba(60, 179, 113, 0.55); border: 1px solid #3cb371; }
+    .cell.q2 { background: rgba(59, 130, 246, 0.55); border: 1px solid #3b82f6; }
+    .cell.q3 { background: rgba(168, 85, 247, 0.55); border: 1px solid #a855f7; }
+    .cell.q4 { background: rgba(234, 179, 8, 0.55); border: 1px solid #eab308; }
+    .cell.q5 { background: rgba(239, 68, 68, 0.55); border: 1px solid #ef4444; }
+    .cell.q0 { background: rgba(100, 116, 139, 0.50); border: 1px solid #94a3b8; }
+    .cell.dashed { border-style: dashed; border-width: 2px; }
+
+    /* Clues & Manual Form */
+    .clue-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+      min-height: 28px;
+    }
+    .clue-pill {
+      background: #23293a;
+      border: 1px solid #36405a;
+      padding: 4px 9px;
+      border-radius: 99px;
+      font-size: 12px;
+    }
+    .manual-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .manual-row input { width: 95px; }
+    .notes-box {
+      margin-top: 10px;
+      font-size: 12px;
+      color: #fbbf24;
+      line-height: 1.5;
+    }
+    .sub-stats {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      margin-top: 12px;
+      font-size: 13px;
+    }
+    .sub-item {
+      background: #12151e;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+    }
+    .meta-bar {
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title-group">
+      <select id="venueSelect" onchange="changeVenue()" style="background:var(--accent);color:#111;font-weight:800;border-color:var(--accent);padding:4px 10px;">
+        <option value="fuhao" selected>富豪场</option>
+        <option value="xingui">新贵场</option>
+        <option value="dazhong">大众场</option>
+      </select>
+      <h1>绝区零 · 拍卖大亨实时预测器</h1>
+      <span id="statusText" style="font-size:13px;color:var(--muted);">
+        <span id="statusDot" class="status-dot"></span><span id="statusLabel">待机中</span>
+      </span>
+    </div>
+    <div class="controls">
+      <select id="monitorSelect"></select>
+      <select id="targetSelect" title="捕获范围：整屏 / 某个游戏窗口 / 自定义区域" onchange="applyCaptureTarget()">
+        <option value="fullscreen">整屏捕获</option>
+      </select>
+      <select id="intervalSelect" title="捕获间隔">
+        <option value="0.7">0.7秒/帧</option>
+        <option value="1.0" selected>1.0秒/帧</option>
+        <option value="1.5">1.5秒/帧</option>
+      </select>
+      <button id="btnToggle" class="primary" onclick="toggleCapture()">开始持续捕获</button>
+      <button onclick="captureOnce()">单次截屏</button>
+      <button class="danger" onclick="resetMatch()">重置本局</button>
+    </div>
+  </header>
+
+  <div class="grid-layout">
+    <!-- Left: Prediction & Distribution -->
+    <div style="display:flex;flex-direction:column;gap:16px;">
+      <div class="card">
+        <div class="card-title">
+          <span>总价值预测（蒙特卡洛约束求解）</span>
+          <span id="phaseBadge" style="color:var(--accent);">等待进入拍卖...</span>
+        </div>
+
+        <div class="hero-grid">
+          <div class="metric highlight">
+            <div class="metric-label">预测实际总价值（期望）</div>
+            <div id="valExpected" class="metric-val accent">--</div>
+            <div id="valMedian" class="metric-sub">中位数: --</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">核心区间 (P25 ~ P75)</div>
+            <div id="valIQR" class="metric-val" style="font-size:18px;padding-top:4px;">--</div>
+            <div id="valP10P90" class="metric-sub">P10 ~ P90: --</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">最高出价（保守 / 保本）</div>
+            <div id="valBidSafe" class="metric-val" style="color:#4ade80;">--</div>
+            <div id="valBidFair" class="metric-sub">保本价: --</div>
+          </div>
+        </div>
+
+        <div id="clueAdvisorBox" class="notes-box" style="border-left:3px solid var(--gold);display:none;">
+          <div style="font-weight:700;color:var(--gold);margin-bottom:6px;" id="clueAdvisorTitle">💰 线索购买推荐</div>
+          <div id="clueAdvisorList"></div>
+        </div>
+
+        <div id="decisionBox" class="notes-box" style="border-left:3px solid var(--accent);">
+          <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;">
+            <span>决策：<strong id="valVerdict" style="color:var(--accent);">--</strong></span>
+            <span>总成本 <strong id="valCost">--</strong>（入场 <span id="valEntry">--</span> + 线索 <span id="valClueCost">--</span>）</span>
+            <span>当前价盈利概率 <strong id="valProfitProb">--</strong></span>
+          </div>
+          <div class="manual-row" style="margin-top:8px;">
+            <span style="font-size:12px;color:var(--muted);">本局线索费:</span>
+            <input id="mClueCost" type="number" min="0" placeholder="0" style="width:110px;" />
+            <span style="font-size:12px;color:var(--muted);">当前拍卖价:</span>
+            <input id="mCurrentBid" type="number" min="0" placeholder="0" style="width:130px;" />
+            <button onclick="submitEconomics()">更新并重算</button>
+          </div>
+        </div>
+
+        <div class="hist-wrap" id="histWrap"></div>
+        <div class="hist-axis">
+          <span id="histMin">--</span>
+          <span>概率密度分布</span>
+          <span id="histMax">--</span>
+        </div>
+
+        <div class="sub-stats">
+          <div class="sub-item"><span>已显露估值期望</span><strong id="valKnown">--</strong></div>
+          <div class="sub-item"><span>未知区域估值期望</span><strong id="valUnknown">--</strong></div>
+          <div class="sub-item"><span>游戏参考下限 (OCR)</span><strong id="valRefMin">--</strong></div>
+          <div class="sub-item"><span>占格估算 (已露 / 未知)</span><strong id="valCells">--</strong></div>
+        </div>
+
+        <div id="notesBox" class="notes-box"></div>
+        <div class="meta-bar">
+          <span id="metaFrames">已捕获: 0 帧</span>
+          <span id="metaLatency">识别耗时: --</span>
+          <span id="metaSim">有效样本量: --</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>已捕获全局线索（切到「已有线索→表格」自动录入）</span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <span style="font-size:12px;color:var(--muted);">最高品质上限:</span>
+            <button id="capZ" onclick="setHighestQuality('')" style="padding:3px 8px;font-size:12px;">不限(含Z)</button>
+            <button id="capS" onclick="setHighestQuality('S')" style="padding:3px 8px;font-size:12px;">仅S(剪枝Z)</button>
+            <button id="capA" onclick="setHighestQuality('A')" style="padding:3px 8px;font-size:12px;">仅A(剪枝S/Z)</button>
+          </div>
+        </div>
+        <div id="clueList" class="clue-list">
+          <span style="color:var(--muted);font-size:12px;">暂未捕获到全局统计线索</span>
+        </div>
+
+        <div style="border-top:1px solid var(--border);padding-top:10px;">
+          <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">手动补充 / 修正线索：</div>
+          <div class="manual-row">
+            <select id="mKind" onchange="onKindChange()">
+              <option value="quality">按品质 (C/B/A/S/Z)</option>
+              <option value="category">按品类</option>
+              <option value="cell_size">按占格数</option>
+              <option value="total_items">盲盒总件数</option>
+            </select>
+            <select id="mKey"></select>
+            <input id="mCount" type="number" placeholder="总件数" />
+            <input id="mCells" type="number" placeholder="总占格数" />
+            <input id="mTotalVal" type="number" placeholder="总价值" />
+            <input id="mAvgVal" type="number" placeholder="平均单价" />
+            <button onclick="submitManualClue()">添加并重算</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right: 12x10 Board Preview -->
+    <div class="card">
+      <div class="card-title">
+        <span>12×10 盘面识别实时核对（虚线=仅品质无轮廓）</span>
+        <span id="itemCountBadge" style="color:var(--text);">0 件</span>
+      </div>
+      <div id="boardGrid" class="board-grid"></div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:10px;font-size:12px;color:var(--muted);">
+        <span><b style="color:var(--green)">■</b> C绿</span>
+        <span><b style="color:var(--blue)">■</b> B蓝</span>
+        <span><b style="color:var(--purple)">■</b> A紫</span>
+        <span><b style="color:var(--gold)">■</b> S金</span>
+        <span><b style="color:var(--red)">■</b> Z红</span>
+        <span><b style="color:var(--grey)">■</b> 灰(仅轮廓)</span>
+        <span>简写: 战/工/珠/音/收/服</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 闭环：结算录入 + 历史记录 + 统计 -->
+  <div class="card" style="margin-top:16px;">
+    <div class="card-title">
+      <span>对局闭环 · 结算录入与历史复盘</span>
+      <span style="font-size:12px;color:var(--muted);">每轮自动记录 · 结算后统计盈亏与预测误差</span>
+    </div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px;">
+      <label style="font-size:12px;color:var(--muted);">实际盲盒价值<br><input id="sActual" type="number" placeholder="结算页价值" style="width:150px;" /></label>
+      <label style="font-size:12px;color:var(--muted);">成交价<br><input id="sBid" type="number" placeholder="0=流拍" style="width:120px;" /></label>
+      <label style="font-size:12px;color:var(--muted);">我方最后出价<br><input id="sMyBid" type="number" placeholder="0" style="width:130px;" /></label>
+      <label style="font-size:12px;color:var(--muted);">抢拍费<br><input id="sSnap" type="number" placeholder="0" style="width:100px;" /></label>
+      <label style="font-size:12px;color:var(--muted);">线索费<br><input id="sClue" type="number" placeholder="用当前值" style="width:120px;" /></label>
+      <label style="font-size:12px;color:var(--muted);"><input id="sWon" type="checkbox" /> 我拍得</label>
+      <button onclick="submitSettlement()">手动结算并记账</button>
+      <button onclick="abandonMatch()" style="font-size:12px;">标记本局弃权</button>
+      <label style="font-size:12px;color:var(--muted);">修正上一局净收益<br><input id="amendProfit" type="number" placeholder="如 23575" style="width:130px;" /></label>
+      <button onclick="amendLast()" style="font-size:12px;">修正上一局</button>
+    </div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">
+      检测到结算页会自动记账，无需手动操作；只有识别不准时才用「修正上一局」。
+    </div>
+    <div id="settleResult" style="font-size:13px;color:var(--green);margin-bottom:8px;"></div>
+
+    <div id="statsBox" style="display:flex;gap:18px;flex-wrap:wrap;font-size:13px;padding:10px;background:var(--muted);border-radius:8px;margin-bottom:10px;">
+      <span>加载统计中…</span>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+      <span style="font-size:13px;">历史对局</span>
+      <button onclick="loadRecords()" style="font-size:12px;">刷新</button>
+    </div>
+    <div id="recordsBox" style="max-height:320px;overflow:auto;font-size:12px;"></div>
+  </div>
+
+  <!-- 运行日志：排查识别/捕获/预测问题 -->
+  <div class="card" style="margin-top:16px;">
+    <div class="card-title">
+      <span>运行日志 · data/app.log</span>
+      <button onclick="loadLogs()" style="font-size:12px;">刷新</button>
+    </div>
+    <div id="logsBox" style="max-height:220px;overflow:auto;font-family:Consolas,Monaco,monospace;font-size:11px;line-height:1.5;white-space:pre-wrap;color:var(--muted);">加载中…</div>
+  </div>
+
+  <script>
+    const CAT_SHORT = {1:"战", 2:"工", 3:"珠", 4:"音", 5:"收", 6:"服"};
+    const CAT_FULL = {1:"战术装备", 2:"工业物资", 3:"珠宝饰品", 4:"音像文件", 5:"收藏纪念", 6:"日用服饰"};
+    const Q_LABELS = {1:"C", 2:"B", 3:"A", 4:"S", 5:"Z"};
+    let isRunning = false;
+
+    const fmt = (n) => (n == null ? "--" : Math.round(n).toLocaleString("en-US"));
+    const fmtW = (n) => {
+      if (n == null) return "--";
+      if (n >= 10000) return (n / 10000).toFixed(1) + "万";
+      return Math.round(n).toLocaleString("en-US");
+    };
+
+    async function loadMonitors() {
+      const res = await fetch("/api/monitors");
+      const data = await res.json();
+      const sel = document.getElementById("monitorSelect");
+      sel.innerHTML = "";
+      for (const m of data.monitors) {
+        const opt = document.createElement("option");
+        opt.value = m.index;
+        opt.textContent = m.label;
+        sel.appendChild(opt);
+      }
+    }
+
+    async function loadWindows() {
+      try {
+        const res = await fetch("/api/windows");
+        const data = await res.json();
+        const sel = document.getElementById("targetSelect");
+        const current = sel.value || "fullscreen";
+        let html = '<option value="fullscreen">整屏捕获</option>';
+        for (const w of data.windows || []) {
+          const label = `${w.title} (${w.width}×${w.height})`;
+          html += `<option value="window:${w.hwnd}">窗口：${label}</option>`;
+        }
+        html += '<option value="region">自定义区域…</option>';
+        sel.innerHTML = html;
+        sel.value = current;
+      } catch (e) { /* 窗口列表失败不影响主流程 */ }
+    }
+
+    async function applyCaptureTarget() {
+      const val = document.getElementById("targetSelect").value;
+      let body;
+      if (val === "fullscreen") {
+        body = { mode: "fullscreen", monitor_index: parseInt(document.getElementById("monitorSelect").value || "1") };
+      } else if (val.startsWith("window:")) {
+        body = { mode: "window", hwnd: parseInt(val.split(":")[1]) };
+      } else {
+        const raw = prompt("输入虚拟桌面坐标：left,top,width,height\n例如 120,80,1600,900", "");
+        if (!raw) { document.getElementById("targetSelect").value = "fullscreen"; return; }
+        const nums = raw.split(",").map(s => parseInt(s.trim()));
+        if (nums.length !== 4 || nums.some(n => isNaN(n))) { alert("格式不对，应为 left,top,width,height"); return; }
+        body = { mode: "region", left: nums[0], top: nums[1], width: nums[2], height: nums[3] };
+      }
+      try {
+        await fetch("/api/capture/target", {
+          method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
+        });
+      } catch (e) { alert("切换捕获范围失败：" + e); }
+    }
+
+    function onKindChange() {
+      const kind = document.getElementById("mKind").value;
+      const keySel = document.getElementById("mKey");
+      keySel.innerHTML = "";
+      keySel.style.display = kind === "total_items" ? "none" : "inline-block";
+      if (kind === "quality") {
+        for (const q of ["C","B","A","S","Z"]) {
+          keySel.innerHTML += `<option value="${q}">${q}级</option>`;
+        }
+      } else if (kind === "category") {
+        for (const [id, name] of Object.entries(CAT_FULL)) {
+          keySel.innerHTML += `<option value="${id}">${name}</option>`;
+        }
+      } else if (kind === "cell_size") {
+        for (const sz of [1,2,4,6,9,12]) {
+          keySel.innerHTML += `<option value="${sz}">${sz}格</option>`;
+        }
+      }
+    }
+
+    async function toggleCapture() {
+      if (isRunning) {
+        await fetch("/api/capture/stop", {method: "POST"});
+      } else {
+        const monitor_index = parseInt(document.getElementById("monitorSelect").value || "1");
+        const interval_sec = parseFloat(document.getElementById("intervalSelect").value || "1.0");
+        await fetch("/api/capture/start", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({monitor_index, interval_sec})
+        });
+      }
+      await pollState();
+    }
+
+    async function captureOnce() {
+      const monitor_index = parseInt(document.getElementById("monitorSelect").value || "1");
+      await fetch("/api/capture/once", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({monitor_index, interval_sec: 1.0})
+      });
+      await pollState();
+    }
+
+    async function changeVenue() {
+      const venue = document.getElementById("venueSelect").value;
+      await fetch("/api/venue", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({venue})
+      });
+      await pollState();
+    }
+
+    async function resetMatch() {
+      await fetch("/api/reset", {method: "POST"});
+      await pollState();
+    }
+
+    async function submitSettlement() {
+      const n = (id) => {
+        const v = document.getElementById(id).value;
+        return v === "" ? null : Number(v);
+      };
+      const body = {
+        actual_value: n("sActual") || 0,
+        winning_bid: n("sBid") || 0,
+        won: document.getElementById("sWon").checked,
+        final_clue_cost: n("sClue"),
+        snap_fee: n("sSnap") || 0,
+        bid_at_settlement: n("sMyBid") || 0,
+        net_profit: (window._debriefProfit != null) ? window._debriefProfit : null,
+        notes: ""
+      };
+      const res = await fetch("/api/settlement", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(body)
+      });
+      const d = await res.json();
+      if (d.settlement) {
+        const s = d.settlement;
+        document.getElementById("settleResult").textContent =
+          `已记账：净收益 ${fmt(s.net_profit)}（${s.won ? "拍得" : "未拍得"}） · 预测期望 ${fmt(s.predicted_expected)} vs 实际 ${fmt(s.actual_value)}`;
+        for (const id of ["sActual","sBid","sMyBid","sSnap","sClue"]) document.getElementById(id).value = "";
+        document.getElementById("sWon").checked = false;
+      }
+      await loadRecords();
+      await pollState();
+    }
+
+    async function abandonMatch() {
+      await fetch("/api/reset", {method: "POST"});
+      document.getElementById("settleResult").textContent = "本局已标记为弃权/结束，记录已归档。";
+      await loadRecords();
+      await pollState();
+    }
+
+    async function amendLast() {
+      const raw = document.getElementById("amendProfit").value;
+      if (raw === "") return;
+      try {
+        const res = await fetch("/api/settlement/amend", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({ net_profit: Number(raw), notes: "网页修正" })
+        });
+        const d = await res.json();
+        document.getElementById("settleResult").textContent = d.ok
+          ? `已修正上一局：净收益 ${fmt(Number(raw))}`
+          : "修正失败：没有已结算记录";
+        await loadRecords();
+      } catch (e) {
+        document.getElementById("settleResult").textContent = "修正失败：" + e;
+      }
+    }
+
+    async function loadLogs() {
+      try {
+        const res = await fetch("/api/logs?limit=200");
+        const d = await res.json();
+        const box = document.getElementById("logsBox");
+        box.textContent = (d.lines || []).join("") || "暂无日志";
+        box.scrollTop = box.scrollHeight;
+      } catch (e) {
+        document.getElementById("logsBox").textContent = "日志加载失败：" + e;
+      }
+    }
+
+    async function loadRecords() {
+      try {
+        const res = await fetch("/api/records?limit=50");
+        const d = await res.json();
+        const s = d.stats || {};
+        if (s.matches) {
+          document.getElementById("statsBox").innerHTML = `
+            <span>已结算 <b>${s.matches}</b> 局</span>
+            <span>胜率 <b>${(s.win_rate*100).toFixed(0)}%</b></span>
+            <span>总盈亏 <b style="color:${s.total_profit>=0?'var(--green)':'var(--red)'}">${fmt(s.total_profit)}</b></span>
+            <span>场均 <b>${fmt(s.avg_profit)}</b></span>
+            <span>平均预测误差 <b>${fmt(s.avg_abs_prediction_error)}</b></span>`;
+        } else {
+          document.getElementById("statsBox").innerHTML = `<span style="color:var(--muted);">${s.message || "暂无已结算记录"}</span>`;
+        }
+        try {
+          const cr = await fetch("/api/records/calibration");
+          const cal = await cr.json();
+          if (cal.ready) {
+            document.getElementById("statsBox").innerHTML +=
+              `<span>校准建议(${cal.samples}局): <b>${(cal.mean_ratio*100).toFixed(0)}%</b> ${cal.suggestions[0]}</span>`;
+          }
+        } catch (e) { /* 校准接口失败不影响主流程 */ }
+        const recs = d.records || [];
+        if (!recs.length) {
+          document.getElementById("recordsBox").innerHTML = `<span style="color:var(--muted);">暂无记录。进入拍卖后自动记录每轮过程。</span>`;
+          return;
+        }
+        const venueName = (id) => ({fuhao:"富豪场",xingui:"新贵场",dazhong:"大众场"}[id] || id);
+        document.getElementById("recordsBox").innerHTML = recs.slice().reverse().map(r => {
+          const st = r.settlement;
+          const profit = st ? st.net_profit : null;
+          const color = profit == null ? "var(--muted)" : (profit >= 0 ? "var(--green)" : "var(--red)");
+          const err = st && st.actual_value > 0 ? st.predicted_expected - st.actual_value : null;
+          const rounds = (r.rounds || []).length;
+          const t = new Date(r.started_at*1000).toLocaleString("zh-CN",{hour12:false});
+          return `<div style="padding:7px 4px;border-bottom:1px solid var(--border);">
+            <span style="color:var(--muted);">${t}</span> · ${venueName(r.venue)} · ${r.status} · ${rounds}轮快照
+            ${st ? ` · <b style="color:${color}">${profit>=0?'+':''}${fmt(profit)}</b> · ${st.won?'拍得':'未得'} · 成交${fmt(st.winning_bid)} · 实际${fmt(st.actual_value)} · 预测误差${err==null?'--':fmt(err)}` : ""}
+          </div>`;
+        }).join("");
+      } catch (e) {
+        document.getElementById("recordsBox").textContent = "读取失败：" + e;
+      }
+    }
+
+    async function submitEconomics() {
+      const n = (id) => {
+        const v = document.getElementById(id).value;
+        return v === "" ? null : Number(v);
+      };
+      await fetch("/api/economics", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          clue_cost: n("mClueCost"),
+          current_bid: n("mCurrentBid")
+        })
+      });
+      await pollState();
+    }
+
+    async function setHighestQuality(qLabel) {
+      await fetch("/api/clue", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({kind: "highest_quality", key: qLabel || null})
+      });
+      await pollState();
+    }
+
+    async function submitManualClue() {
+      const kind = document.getElementById("mKind").value;
+      const key = document.getElementById("mKey").value || null;
+      const num = (id) => {
+        const v = document.getElementById(id).value;
+        return v === "" ? null : Number(v);
+      };
+      await fetch("/api/clue", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          kind, key,
+          count: num("mCount"),
+          total_cells: num("mCells"),
+          total_value: num("mTotalVal"),
+          avg_value: num("mAvgVal")
+        })
+      });
+      for (const id of ["mCount","mCells","mTotalVal","mAvgVal"]) document.getElementById(id).value = "";
+      await pollState();
+    }
+
+    function renderBoard(items) {
+      const grid = document.getElementById("boardGrid");
+      const cells = Array.from({length: 10}, () => Array.from({length: 12}, () => null));
+      for (const it of items) {
+        for (let r = it.r0; r <= it.r1; r++) {
+          for (let c = it.c0; c <= it.c1; c++) {
+            cells[r][c] = it;
+          }
+        }
+      }
+      let html = "";
+      for (let r = 0; r < 10; r++) {
+        for (let c = 0; c < 12; c++) {
+          const it = cells[r][c];
+          if (!it) {
+            html += `<div class="cell"></div>`;
+          } else {
+            const qCls = it.quality ? `q${it.quality}` : "q0";
+            const dCls = it.has_outline ? "" : "dashed";
+            const isCenter = (r === Math.floor((it.r0 + it.r1) / 2) && c === Math.floor((it.c0 + it.c1) / 2));
+            let label = "";
+            if (isCenter) {
+              const qTxt = it.quality ? Q_LABELS[it.quality] : "?";
+              const cTxt = it.category_id ? CAT_SHORT[it.category_id] : "";
+              label = (it.is_full_info ? "★" : "") + qTxt + cTxt;
+            }
+            const tip = it.is_full_info
+              ? `精确识别 #${it.exact_item_id} (${it.r0},${it.c0})-(${it.r1},${it.c1})`
+              : `(${it.r0},${it.c0})-(${it.r1},${it.c1})`;
+            html += `<div class="cell ${qCls} ${dCls}" title="${tip}">${label}</div>`;
+          }
+        }
+      }
+      grid.innerHTML = html;
+      document.getElementById("itemCountBadge").textContent = `${items.length} 件已显露`;
+    }
+
+    function renderClueAdvisor(st) {
+      const box = document.getElementById("clueAdvisorBox");
+      const cards = st.candidate_clues || [];
+      const inClue = st.in_auction && (st.phase === "线索购买" || st.phase === "线索拍卖");
+      if (!inClue || !cards.length) { box.style.display = "none"; return; }
+      box.style.display = "block";
+      const sorted = cards.slice().sort((a,b) => (b.score||0)-(a.score||0));
+      const best = sorted[0];
+      document.getElementById("clueAdvisorTitle").textContent =
+        `💰 线索购买推荐 → 买第 ${(best.slot||0)+1} 条（${best.verdict}）`;
+      let html = '<table style="width:100%;border-collapse:collapse;font-size:12px;">';
+      html += '<tr style="color:var(--muted);text-align:left;border-bottom:1px solid var(--border);"><th>卡</th><th>线索内容</th><th>揭示</th><th>信息价值</th><th>价格</th><th>推荐</th></tr>';
+      for (const c of sorted) {
+        const isBest = c === best;
+        const kinds = (c.kinds||[]).map(k => ({quality:"品质",category:"品类",outline:"轮廓",value:"价值",count:"数量",avg_value:"均价"}[k]||k)).join("+");
+        const color = c.verdict === "强烈推荐" ? "#4ade80" : c.verdict === "推荐" ? "#7dd3fc" : c.verdict === "一般" ? "#fbbf24" : "#64748b";
+        html += `<tr style="border-bottom:1px solid var(--border);${isBest ? 'background:rgba(245,183,47,0.10);' : ''}">
+          <td style="padding:4px 6px;font-weight:700;">${(c.slot||0)+1}${isBest ? " ⭐" : ""}</td>
+          <td style="padding:4px 6px;">${c.desc||"--"}</td>
+          <td style="padding:4px 6px;color:var(--muted);">${c.reveal_count||0}件 ${kinds}</td>
+          <td style="padding:4px 6px;">${c.worth ? fmtW(c.worth) : "--"}</td>
+          <td style="padding:4px 6px;">${c.price ? fmt(c.price) : "--"}</td>
+          <td style="padding:4px 6px;color:${color};font-weight:700;">${c.verdict||"--"}</td>
+        </tr>`;
+      }
+      html += '</table>';
+      html += `<div style="margin-top:6px;color:var(--muted);font-size:11px;">${best.reason||""}</div>`;
+      document.getElementById("clueAdvisorList").innerHTML = html;
+    }
+
+    function renderClues(clues) {
+      const box = document.getElementById("clueList");
+      const pills = [];
+      const hq = clues.highest_quality;
+      document.getElementById("capZ").className = !hq || hq === 5 ? "primary" : "";
+      document.getElementById("capS").className = hq === 4 ? "primary" : "";
+      document.getElementById("capA").className = hq === 3 ? "primary" : "";
+      if (hq && hq < 5) pills.push(`最高品质上限: ${Q_LABELS[hq]}级 (已剪枝更高品质)`);
+      if (clues.total_items != null) pills.push(`盲盒总件数: ${clues.total_items}件`);
+      for (const [q, st] of Object.entries(clues.by_quality || {})) {
+        const parts = [];
+        if (st.count != null) parts.push(`${st.count}件`);
+        if (st.total_cells != null) parts.push(`${st.total_cells}格`);
+        if (st.total_value != null) parts.push(`总价${fmt(st.total_value)}`);
+        if (st.avg_value != null) parts.push(`均价${fmt(st.avg_value)}`);
+        if (parts.length) pills.push(`${Q_LABELS[q]}级: ${parts.join(" / ")}`);
+      }
+      for (const [cid, st] of Object.entries(clues.by_category || {})) {
+        const parts = [];
+        if (st.count != null) parts.push(`${st.count}件`);
+        if (st.total_cells != null) parts.push(`${st.total_cells}格`);
+        if (st.total_value != null) parts.push(`总价${fmt(st.total_value)}`);
+        if (st.avg_value != null) parts.push(`均价${fmt(st.avg_value)}`);
+        if (parts.length) pills.push(`${CAT_FULL[cid]}: ${parts.join(" / ")}`);
+      }
+      for (const [sz, st] of Object.entries(clues.by_cell_size || {})) {
+        const parts = [];
+        if (st.count != null) parts.push(`${st.count}件`);
+        if (st.total_cells != null) parts.push(`${st.total_cells}格`);
+        if (st.total_value != null) parts.push(`总价${fmt(st.total_value)}`);
+        if (st.avg_value != null) parts.push(`均价${fmt(st.avg_value)}`);
+        if (parts.length) pills.push(`${sz}格藏品: ${parts.join(" / ")}`);
+      }
+      if (!pills.length) {
+        box.innerHTML = `<span style="color:var(--muted);font-size:12px;">暂未捕获到全局统计线索（点开「已有线索→表格」会自动读取）</span>`;
+      } else {
+        box.innerHTML = pills.map(p => `<span class="clue-pill">${p}</span>`).join("");
+      }
+    }
+
+    function renderHistogram(hist) {
+      const wrap = document.getElementById("histWrap");
+      if (!hist || !hist.length) {
+        wrap.innerHTML = "";
+        return;
+      }
+      const maxP = Math.max(...hist.map(b => b.prob), 0.001);
+      wrap.innerHTML = hist.map(b => {
+        const h = Math.max(3, Math.round((b.prob / maxP) * 95));
+        const tip = `${fmtW(b.low)}~${fmtW(b.high)}: ${(b.prob*100).toFixed(1)}%`;
+        return `<div class="hist-bar" style="height:${h}%" data-tip="${tip}"></div>`;
+      }).join("");
+      document.getElementById("histMin").textContent = fmtW(hist[0].low);
+      document.getElementById("histMax").textContent = fmtW(hist[hist.length - 1].high);
+    }
+
+    async function pollState() {
+      try {
+        const res = await fetch("/api/state?t=" + Date.now(), { cache: "no-store" });
+        const data = await res.json();
+        const cap = data.capture;
+        const st = data.state;
+        const pred = data.prediction;
+
+        if (data.meta && data.meta.venue) {
+          const vs = document.getElementById("venueSelect");
+          if (vs && vs.value !== data.meta.venue) vs.value = data.meta.venue;
+        }
+
+        // 结算页自动解析后，一键填入表单（只填一次，之后用户可手动改）
+        const db = st.debrief;
+        if (db && db.actual_value && !window._debriefFilled) {
+          window._debriefFilled = true;
+          if (db.actual_value) document.getElementById("sActual").value = db.actual_value;
+          if (db.winning_bid) document.getElementById("sBid").value = db.winning_bid;
+          if (db.my_investment) document.getElementById("sClue").value = db.my_investment;
+          document.getElementById("sWon").checked = !!db.won;
+          // 官方净收益优先（OCR 到的 my_profit 才用；读不出则不传，走公式）
+          window._debriefProfit = (db.my_profit != null && Math.abs(db.my_profit) > 1)
+            ? db.my_profit : null;
+          const all = db.all_profits || [];
+          const allTxt = all.length
+            ? `  玩家收益：${all.map((v, i) => (i === 0 ? "你?" : "") + fmt(v)).join(" / ")}`
+            : "";
+          document.getElementById("settleResult").textContent =
+            `结算页数据已解析（净收益 ${fmt(db.my_profit)}，假设你在第 1 位）${allTxt}，正在自动记账…`;
+        }
+
+        // 自动记账结果：每局只提示一次
+        const autoLs = data.record && data.record.last_settlement;
+        if (autoLs && (Date.now() / 1000 - (autoLs.ts || 0) < 90)) {
+          const box = document.getElementById("settleResult");
+          if (box.dataset.auto !== autoLs.match_id) {
+            box.dataset.auto = autoLs.match_id;
+            box.style.color = autoLs.net_profit >= 0 ? "var(--green)" : "var(--red)";
+            box.textContent =
+              `✅ 已自动记账：净收益 ${fmt(autoLs.net_profit)}（${autoLs.won ? "拍得" : "未拍得"}）` +
+              ` · 实际 ${fmt(autoLs.actual_value)} · 成交 ${fmt(autoLs.winning_bid)}`;
+          }
+        }
+        if (!st.in_auction && st.screen_type !== "debrief") {
+          window._debriefFilled = false;
+          window._debriefProfit = null;
+        }
+        isRunning = cap.running;
+        const btn = document.getElementById("btnToggle");
+        btn.textContent = isRunning ? "停止捕获" : "开始持续捕获";
+        btn.className = isRunning ? "danger" : "primary";
+
+        const dot = document.getElementById("statusDot");
+        const statusLabel = document.getElementById("statusLabel");
+        dot.className = "status-dot" + (isRunning ? " live" : "");
+        const nowStr = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+        const targetDesc = cap.target_mode === "window" ? `窗口 ${cap.target_hwnd}`
+          : cap.target_mode === "region" ? `区域 ${cap.target_region}`
+          : `显示器 ${cap.monitor_index}`;
+        statusLabel.textContent =
+          (isRunning ? `实时监控中 (${targetDesc} · ${nowStr})` : `待机中 (${nowStr})`) +
+          (cap.last_error ? ` · 错误: ${cap.last_error}` : "");
+
+        document.getElementById("phaseBadge").textContent = st.in_auction
+          ? `第 ${st.round_num} 回合 · ${st.phase || st.screen_type}`
+          : (st.screen_type === "debrief" ? "本局已结算" : "等待进入拍卖...");
+
+        document.getElementById("metaFrames").textContent = `已捕获: ${cap.frame_count} 帧 | 物品库: ${data.meta.sprites_loaded || 0} 件`;
+        document.getElementById("metaLatency").textContent = `捕获+识别: ${cap.last_capture_ms}ms / 预测: ${cap.last_predict_ms}ms`;
+
+        renderBoard(st.board_items || []);
+        renderClues(st.clues || {});
+        renderClueAdvisor(st);
+
+        if (pred) {
+          document.getElementById("valExpected").textContent = fmt(pred.expected_total);
+          document.getElementById("valMedian").textContent = `中位数: ${fmt(pred.median_total)}`;
+          document.getElementById("valIQR").textContent = `${fmtW(pred.p25)} ~ ${fmtW(pred.p75)}`;
+          document.getElementById("valP10P90").textContent = `P10~P90: ${fmtW(pred.p10)} ~ ${fmtW(pred.p90)}`;
+          document.getElementById("valBidSafe").textContent = fmt(pred.safe_bid);
+          document.getElementById("valBidFair").textContent = `保本价: ${fmt(pred.breakeven_price)}`;
+          document.getElementById("valVerdict").textContent = pred.verdict || "--";
+          document.getElementById("valCost").textContent = fmt(pred.total_cost);
+          document.getElementById("valEntry").textContent = fmt(pred.entry_fee);
+          document.getElementById("valClueCost").textContent = fmt(pred.clue_cost);
+          document.getElementById("valProfitProb").textContent =
+            pred.current_bid > 0 ? `${(pred.profit_prob_now * 100).toFixed(0)}%` : "--";
+          document.getElementById("notesBox").style.borderLeftColor =
+            pred.verdict === "放弃" ? "#ef4444" : (pred.verdict === "谨慎" ? "#f59e0b" : "var(--accent)");
+          document.getElementById("valKnown").textContent = fmt(pred.known_expected);
+          document.getElementById("valUnknown").textContent = fmt(pred.unknown_expected);
+          document.getElementById("valRefMin").textContent = st.clues.ref_min ? fmt(st.clues.ref_min) : "--";
+          document.getElementById("valCells").textContent = `${pred.revealed_cells} 格 / 约 ${Math.round(pred.unknown_cells)} 格`;
+          document.getElementById("metaSim").textContent = `模拟 ${pred.simulations} 次 (有效样本 ${pred.effective_sample_size})`;
+          document.getElementById("notesBox").innerHTML = (pred.notes || []).map(n => `⚠ ${n}`).join("<br>");
+          renderHistogram(pred.histogram);
+        } else {
+          document.getElementById("valExpected").textContent = "--";
+          document.getElementById("valMedian").textContent = "中位数: --";
+          document.getElementById("valIQR").textContent = "--";
+          document.getElementById("valP10P90").textContent = "P10 ~ P90: --";
+          document.getElementById("valBidSafe").textContent = "--";
+          document.getElementById("valBidFair").textContent = "保本价: --";
+          document.getElementById("valVerdict").textContent = "--";
+          document.getElementById("valCost").textContent = "--";
+          document.getElementById("valEntry").textContent = "--";
+          document.getElementById("valClueCost").textContent = "--";
+          document.getElementById("valProfitProb").textContent = "--";
+          document.getElementById("valKnown").textContent = "--";
+          document.getElementById("valUnknown").textContent = "--";
+          document.getElementById("valRefMin").textContent = "--";
+          document.getElementById("valCells").textContent = "--";
+          document.getElementById("notesBox").innerHTML = "";
+          renderHistogram([]);
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    async function pollLoop() {
+      await pollState();
+      setTimeout(pollLoop, 800);
+    }
+
+    loadMonitors();
+    loadWindows();
+    onKindChange();
+    loadRecords();
+    loadLogs();
+    pollLoop();
+  </script>
+</body>
+</html>

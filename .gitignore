@@ -1,0 +1,28 @@
+# Virtual environments & caches
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Raw large gameplay recordings
+temp-files/
+*.mp4
+*.mkv
+*.avi
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Runtime data: 对局记录、运行日志、sprite 向量缓存（本地生成，不入库）
+data/match_records.jsonl
+data/match_records.jsonl.*
+data/app.log
+data/app.log.*
+data/*.npy
+data/_*.jsonl
+data/_*.py
