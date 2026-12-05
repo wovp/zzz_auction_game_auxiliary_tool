@@ -250,6 +250,9 @@ class BoardVisionParser:
         if v < 42:
             return "empty", None
         if s < 35:
+            # 低饱和：暗的是空格背景（实测 V≈53），亮白块才保留为待定品质
+            if v < 90:
+                return "empty", None
             return "grey", None
         if (h <= 14 or h >= 165) and s >= 110:
             return "q", 5  # Z (red)
@@ -290,6 +293,7 @@ class BoardVisionParser:
             if band.size == 0:
                 return True
             trench_profile = band.min(axis=1)
+            inner = np.concatenate([band[:, 0], band[:, -1]])
         else:
             sy = int(round(GRID_YS[max(r1, r2)]))
             x0, x1 = int(round(GRID_XS[c1])) + 4, int(round(GRID_XS[c1 + 1])) - 4
@@ -297,10 +301,15 @@ class BoardVisionParser:
             if band.size == 0:
                 return True
             trench_profile = band.min(axis=0)
+            inner = np.concatenate([band[0], band[-1]])
+        # 用相对亮度：分隔线要明显暗于物品本体才算真正隔开。
+        # 固定阈值 40 在 JPEG 压缩/缩放后失效（黑线被抬亮），会把相邻物品粘成一大块。
+        cell_v = float(np.median(inner)) if inner.size else 255.0
+        dark_thresh = max(35.0, 0.50 * cell_v)
         # Same-color adjacent cells only split when a nearly continuous black trench runs edge-to-edge (>=78%);
         # different-color adjacent cells split more eagerly (>=50%) so touching distinct items never merge.
         thresh = 0.78 if same_color else 0.50
-        dark_frac = float((trench_profile < 40).mean())
+        dark_frac = float((trench_profile < dark_thresh).mean())
         return dark_frac >= thresh
 
     def _match_category_icon(
@@ -346,7 +355,16 @@ class BoardVisionParser:
         border = np.concatenate(strips, axis=0)
         sat_mask = (border[:, 1] >= 75) & (border[:, 2] >= 60)
         if float(sat_mask.mean()) < 0.15:
-            # Grey border -> unknown quality
+            # 最终拍卖界面用「纯色块填充」表示品质，边框只是黑色格线，
+            # 这里按物品覆盖的格子颜色投票回退，否则整盘品质都会被判成未知。
+            votes: Dict[int, int] = {}
+            for rr in range(r0, r1 + 1):
+                for cc in range(c0, c1 + 1):
+                    cq = cell_kind[rr][cc][1]
+                    if cq:
+                        votes[cq] = votes.get(cq, 0) + 1
+            if votes:
+                return max(votes, key=votes.get)
             return None
         h = float(np.median(border[sat_mask, 0]))
         if h <= 14 or h >= 165:

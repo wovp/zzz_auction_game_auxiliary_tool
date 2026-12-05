@@ -54,12 +54,17 @@ class AuctionPredictor:
         self.rng = np.random.default_rng(seed)
 
     def _build_pool_arrays(
-        self, items: List[Collectible]
+        self, items: List[Collectible], uniform: bool = False
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """uniform=True：品质已由盘面确定时按层内均匀分布，
+        不再套用「层内高价更稀有」的衰减权重（否则 S 级 40 万会被压到 15 万）。"""
         values = np.array([it.value for it in items], dtype=np.float64)
         cells = np.array([it.occupied_cells for it in items], dtype=np.int32)
         quals = np.array([it.quality for it in items], dtype=np.int32)
         cats = np.array([it.category_id for it in items], dtype=np.int32)
+        if uniform:
+            probs = np.ones(len(items), dtype=np.float64) / max(1, len(items))
+            return values, cells, quals, cats, probs
         weights = np.array([self.catalog.item_weight(it) for it in items], dtype=np.float64)
         w_sum = weights.sum()
         probs = weights / w_sum if w_sum > 0 else np.ones(len(items)) / max(1, len(items))
@@ -281,7 +286,8 @@ class AuctionPredictor:
                 if filtered:
                     cands = filtered
 
-            vals, _, _, _, probs = self._build_pool_arrays(cands)
+            # 品质已识别的物品按层内均匀分布估值；品质未知时才用场馆稀有度先验
+            vals, _, _, _, probs = self._build_pool_arrays(cands, uniform=bi.quality is not None)
             item_candidates.append(cands)
             item_probs.append(probs)
 
