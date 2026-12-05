@@ -507,12 +507,31 @@ class AppEngine:
         match = self.recorder.current
         if match is None or self._auto_settled_id == match.match_id:
             return
-        profit = db.get("my_profit")
+
+        # 结算页标题 OCR 不可靠时，「我的出价 vs 成交价」是硬约束：
+        # 出价明显低于成交价，就不可能拍得（实测出现过 25 万判成拍得的情况）。
+        won = bool(db.get("won"))
+        winning_bid = int(db.get("winning_bid") or 0)
+        cur_bid = int(getattr(state, "current_bid", 0) or 0)
+        if won and cur_bid > 0 and winning_bid > 0 and cur_bid < winning_bid * 0.9:
+            log(
+                f"结算页判为拍得，但我的出价 {cur_bid:,} 远低于成交 {winning_bid:,}，"
+                f"按未拍得处理"
+            )
+            won = False
+
+        if won:
+            profit = db.get("winner_profit")
+            if profit is None:
+                profit = db.get("my_profit")
+        else:
+            allp = db.get("all_profits") or []
+            profit = allp[0] if allp else db.get("my_profit")
         try:
             result = self.recorder.settle(
                 actual_value=actual,
-                winning_bid=int(db.get("winning_bid") or 0),
-                won=bool(db.get("won")),
+                winning_bid=winning_bid,
+                won=won,
                 final_clue_cost=int(state.clue_cost_spent or 0),
                 snap_fee=0,
                 bid_at_settlement=0,

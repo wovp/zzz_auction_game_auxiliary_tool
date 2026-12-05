@@ -548,19 +548,30 @@ class BoardVisionParser:
         """Return (screen_type, round_num, phase, ref_min, ref_max)."""
         if not self._looks_like_auction_ui(frame_bgr):
             if check_debrief:
-                # 1) 标题最稳：BID WON / BID LOST（RapidOCR 常把 LOST 读成 IOST）
-                title_items = self._ocr_roi(frame_bgr, *ROI_DEBRIEF_TITLE)
-                title_text = " ".join(t for _, _, t, _ in title_items).upper()
-                if any(k in title_text for k in ("BID", "WON", "IOST", "LOST")):
-                    return "debrief", 0, "结算", None, None
-                # 2) 左侧卡片标签
+                # 主判据：结算页独有的左侧标签，至少命中 2 个才算（避免单标签误判）。
+                # 拍卖界面也可能出现「BID」字样，所以标题不再作为第一判据。
                 mid_items = self._ocr_roi(frame_bgr, *ROI_DEBRIEF_MID)
                 mid_text = " ".join(t for _, _, t, _ in mid_items)
-                if "盲盒价值" in mid_text or "获拍者" in mid_text:
+                marker_hits = sum(
+                    1
+                    for k in ("盲盒价值", "获拍者花费", "获拍者收益", "拍得者")
+                    if k in mid_text
+                )
+                if marker_hits >= 2:
                     return "debrief", 0, "结算", None, None
-                # 3) 右侧竖排 DEBRIEF 兜底
+                # 标题：必须是 BID + WON/LOST 的完整组合，不能只凭 "BID"
+                title_items = self._ocr_roi(frame_bgr, *ROI_DEBRIEF_TITLE)
+                title_text = " ".join(t for _, _, t, _ in title_items).upper()
+                if "BID" in title_text and any(
+                    k in title_text for k in ("WON", "LOST", "IOST")
+                ):
+                    return "debrief", 0, "结算", None, None
+                # 右侧竖排 DEBRIEF 兜底
                 badge = self._ocr_roi(frame_bgr, *ROI_DEBRIEF_BADGE)
                 if any("DEBRIEF" in t.upper() for _, _, t, _ in badge):
+                    return "debrief", 0, "结算", None, None
+                # 最后兜底：「盲盒价值」是结算页独有词
+                if "盲盒价值" in mid_text:
                     return "debrief", 0, "结算", None, None
             return "idle", 0, "", None, None
 
@@ -1084,6 +1095,8 @@ class BoardVisionParser:
             "actual_value": actual,
             "winning_bid": spent,
             "my_profit": my_profit,
+            # 获拍者收益单独返回：调用方若用出价交叉校验改判 won，可据此重选收益
+            "winner_profit": my_profit if won else None,
             "my_investment": invest,
             "won": won,
             "all_profits": players,
