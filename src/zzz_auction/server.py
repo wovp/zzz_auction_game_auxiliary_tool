@@ -77,6 +77,8 @@ class AppEngine:
         self._clue_cards_sig: Optional[tuple] = None
         self._clue_field_seen: int = 0
         self._last_clue_cost: int = 0
+        # 出价轨迹：记录每次 current_bid 变化，用于反推竞拍加价间隔
+        self._last_bid_seen: int = 0
         # 自动结算：连续多帧解析一致才落盘，避免 OCR 抖动写错账
         self._debrief_sig: Optional[tuple] = None
         self._debrief_hits: int = 0
@@ -282,6 +284,37 @@ class AppEngine:
             )
         return n
 
+    def _maybe_record_bid(self, state: MatchState) -> None:
+        """记录每次出价变化：用来分析竞拍的固定加价间隔与出价节奏。"""
+        if not self.recorder.has_current() or not state.in_auction:
+            return
+        bid = int(getattr(state, "current_bid", 0) or 0)
+        if bid == self._last_bid_seen:
+            return
+        prev = self._last_bid_seen
+        self._last_bid_seen = bid
+        if bid <= 0:
+            return
+        folder = self.recorder.matches_dir / self.recorder.current.match_id
+        try:
+            with (folder / "bids.jsonl").open("a", encoding="utf-8") as f:
+                f.write(
+                    json.dumps(
+                        {
+                            "ts": time.time(),
+                            "round": state.round_num,
+                            "phase": state.phase,
+                            "prev": prev,
+                            "bid": bid,
+                            "delta": (bid - prev) if prev > 0 else None,
+                        },
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                )
+        except Exception:
+            pass
+
     def _detect_clue_events(self, state: MatchState) -> None:
         """记录线索全生命周期：候选出现 → 购买（线索费增加）→ 解析进模型（字段增长）。"""
         if not state.in_auction or not self.recorder.has_current():
@@ -364,6 +397,7 @@ class AppEngine:
             shot = self._maybe_save_shot(frame_bgr, state)
             diag = self._save_diagnostics(state, pred, shot) if shot else None
             self._detect_clue_events(state)
+            self._maybe_record_bid(state)
             self._publish_snapshot(state, pred)
             self._auto_record(state, pred, shot, diag)
 
@@ -437,6 +471,7 @@ class AppEngine:
             self._clue_cards_sig = None
             self._clue_field_seen = 0
             self._last_clue_cost = state.clue_cost_spent
+            self._last_bid_seen = 0
             log(f"新对局开始 venue={self.catalog.venue} 入场费={self.catalog.entry_fee} id={self.recorder.current.match_id}")
         total_cost = pred.total_cost if pred else self.catalog.entry_fee + state.clue_cost_spent
         decision = (
@@ -579,6 +614,7 @@ class AppEngine:
             self._clue_cards_sig = None
             self._clue_field_seen = 0
             self._last_clue_cost = 0
+            self._last_bid_seen = 0
             self.tracker.reset()
             self._publish_snapshot(self.tracker.state, None)
 
@@ -910,6 +946,17 @@ def get_match_rounds(match_id: str):
                 },
             }
         )
+    # 出价轨迹（若有）：用于分析竞拍的固定加价间隔
+    bids = []
+    bids_path = engine.recorder.matches_dir / match_id / "bids.jsonl"
+    if bids_path.exists():
+        try:
+            for line in bids_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    bids.append(json.loads(line))
+        except Exception:
+            bids = []
+
     return {
         "match_id": rec.match_id,
         "venue": rec.venue,
@@ -918,6 +965,7 @@ def get_match_rounds(match_id: str):
         "settlement": rec.settlement.model_dump() if rec.settlement else None,
         "rounds": rounds,
         "clue_events": [e.model_dump() for e in engine.recorder.read_clue_events(match_id=match_id)],
+        "bids": bids,
     }
 
 

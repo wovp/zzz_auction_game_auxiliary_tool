@@ -703,6 +703,16 @@
           }
           html += `</div>`;
         }
+        const bids = d.bids || [];
+        if (bids.length) {
+          html += `<div style="margin-top:12px;font-weight:700;">出价轨迹（${bids.length} 次）</div>
+            <div style="font-size:11px;color:var(--muted);">` +
+            bids.map((b, i) => {
+              const t = new Date(b.ts * 1000).toLocaleTimeString("zh-CN", {hour12:false});
+              const delta = b.delta != null ? ` (+${fmtW(b.delta)})` : "";
+              return `${i+1}. ${t} ${fmt(b.bid)}${delta}`;
+            }).join(" → ") + `</div>`;
+        }
         const evs = d.clue_events || [];
         if (evs.length) {
           html += `<div style="margin-top:12px;font-weight:700;">线索事件</div>
