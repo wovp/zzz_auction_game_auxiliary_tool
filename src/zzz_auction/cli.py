@@ -116,8 +116,9 @@ def main() -> None:
             ).start()
 
         print(f"悬浮 HUD 已启动，后端: {url}")
-        print("热键: Ctrl+Alt+D 移动窗口 | Ctrl+Alt+C 暂停/继续捕获 | Ctrl+Alt+E 一键记账")
-        print("      Ctrl+Alt+O 鼠标穿透 | Ctrl+Alt+H 显示/隐藏 | 方向键：移动模式下移动 / 平时 ↑↓ 调透明度")
+        print("鼠标：直接拖顶栏移动（默认不穿透）")
+        print("热键: Ctrl+Alt+C 暂停/继续捕获 | Ctrl+Alt+E 一键记账 | Ctrl+Alt+O 鼠标穿透")
+        print("      Ctrl+Alt+H 显示/隐藏 | Ctrl+Alt+↑↓ 透明度")
         print("关闭悬浮窗即退出。")
         try:
             run_overlay(

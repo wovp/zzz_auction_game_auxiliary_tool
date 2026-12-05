@@ -34,7 +34,8 @@ class HudController:
     ) -> None:
         self.hwnd: Optional[int] = None
         self.opacity_index = self._nearest_step(opacity)
-        self.click_through = True
+        # 默认不穿透：鼠标可直接拖动/点按钮。需要穿透时按 Ctrl+Alt+O 切换。
+        self.click_through = False
         self._visible = True
         self._hotkeys: Optional[winutil.HotkeyListener] = None
         self._window = None
@@ -104,17 +105,14 @@ class HudController:
 
     def _start_hotkeys(self) -> None:
         hk = winutil.HotkeyListener()
-        # Ctrl+Alt+D 移动模式 / Ctrl+Alt+C 捕获开关 / Ctrl+Alt+E 一键记账
-        # Ctrl+Alt+O 鼠标穿透 / Ctrl+Alt+H 显示隐藏 / Ctrl+Alt+↑↓ 透明度
-        hk.register(winutil.MOD_CONTROL | winutil.MOD_ALT, ord("D"), self.toggle_move_mode)
+        # Ctrl+Alt+C 捕获开关 / Ctrl+Alt+E 一键记账
+        # Ctrl+Alt+O 鼠标穿透 / Ctrl+Alt+H 显示隐藏 / 方向键调透明度
         hk.register(winutil.MOD_CONTROL | winutil.MOD_ALT, ord("C"), self.toggle_capture)
         hk.register(winutil.MOD_CONTROL | winutil.MOD_ALT, ord("O"), self.toggle_click_through)
         hk.register(winutil.MOD_CONTROL | winutil.MOD_ALT, ord("H"), self.toggle_visible)
         hk.register(winutil.MOD_CONTROL | winutil.MOD_ALT, ord("E"), self.quick_settle)
-        hk.register(winutil.MOD_CONTROL | winutil.MOD_ALT, 0x25, self.move_left)     # VK_LEFT
-        hk.register(winutil.MOD_CONTROL | winutil.MOD_ALT, 0x27, self.move_right)    # VK_RIGHT
-        hk.register(winutil.MOD_CONTROL | winutil.MOD_ALT, 0x26, self.move_up)       # VK_UP
-        hk.register(winutil.MOD_CONTROL | winutil.MOD_ALT, 0x28, self.move_down)     # VK_DOWN
+        hk.register(winutil.MOD_CONTROL | winutil.MOD_ALT, 0x26, self.opacity_up)     # VK_UP
+        hk.register(winutil.MOD_CONTROL | winutil.MOD_ALT, 0x28, self.opacity_down)   # VK_DOWN
         hk.start()
         self._hotkeys = hk
 
@@ -174,6 +172,9 @@ class HudController:
 
     def get_move_mode(self) -> bool:
         return self._move_mode
+
+    def get_click_through(self) -> bool:
+        return self.click_through
 
     # ---------- 闭环记账 ----------
     def quick_settle(self) -> str:
@@ -260,12 +261,23 @@ class HudController:
             scale = float(dpr) if dpr and float(dpr) > 0.5 else 1.0
             phys_w = int(round(self._width * scale))
             phys_h = int(round(h * scale))
+            # 只改大小、不重新定位：否则每次内容变高都会把窗口弹回右上角，
+            # 用户手动拖到别处后会被"拽回去"，看起来就是拖不动。
             winutil.resize_window(self.hwnd, phys_w, phys_h)
             self._apply_all()
-            self._place()
         except Exception:
             pass
         return h
+
+    def move_by(self, dx: int, dy: int) -> None:
+        """按像素增量移动窗口（HUD 顶栏拖拽用，比 WM_NCLBUTTONDOWN 可靠）。"""
+        if not self.hwnd:
+            return
+        rect = winutil.get_window_rect(self.hwnd)
+        if not rect:
+            return
+        left, top, _, _ = rect
+        winutil.move_window(self.hwnd, left + int(dx), top + int(dy))
 
     def toggle_click_through(self) -> bool:
         self.click_through = not self.click_through

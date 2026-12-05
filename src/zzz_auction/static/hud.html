@@ -454,20 +454,20 @@ async function poll() {
     const d = await res.json();
     const st = d.state || {}, pred = d.prediction, cap = d.capture || {}, rec = d.record || {};
 
-    // 原生热键反馈：移动模式/捕获开关/记账结果
-    let actionMsg = "", moveMode = false;
+    // 原生热键反馈 + 当前穿透状态
+    let actionMsg = "", clickThrough = false;
     if (hasApi()) {
       try {
         const a = await window.pywebview.api.get_last_action();
         if (a && a.msg && (Date.now() / 1000 - (a.ts || 0) < 5)) actionMsg = a.msg;
-        moveMode = await window.pywebview.api.get_move_mode();
+        clickThrough = await window.pywebview.api.get_click_through();
       } catch (e) {}
     }
     const keyHint = document.getElementById("keyHint");
-    keyHint.textContent = moveMode
-      ? "✥ 移动模式：拖顶栏或按方向键，再按 Ctrl+Alt+D 锁定"
-      : "D 移动 · C 捕获 · E 记账 · O 穿透（均需 Ctrl+Alt）";
-    keyHint.className = "keys" + (moveMode ? " move" : "");
+    keyHint.textContent = clickThrough
+      ? "⚠ 鼠标穿透已开启，拖不动 · 按 Ctrl+Alt+O 关闭"
+      : "拖顶栏移动 · C 捕获 · E 记账 · O 穿透（Ctrl+Alt）";
+    keyHint.className = "keys" + (clickThrough ? " move" : "");
 
     const dot = document.getElementById("dot");
     dot.className = "dot" + (st.in_auction ? " auction" : (cap.running ? " live" : ""));
@@ -548,11 +548,45 @@ async function poll() {
   setTimeout(poll, 700);
 }
 
-// ---- 拖拽（交给原生窗口处理，比 JS 移动更跟手） ----
+// ---- 拖拽：默认不穿透，按鼠标位移增量移动窗口（比 WM_NCLBUTTONDOWN 稳） ----
+let dragging = false, lastScreenX = 0, lastScreenY = 0;
+let pendingDx = 0, pendingDy = 0, rafPending = false;
+
+function flushMove() {
+  rafPending = false;
+  const dx = Math.round(pendingDx), dy = Math.round(pendingDy);
+  pendingDx = 0; pendingDy = 0;
+  if ((dx || dy) && hasApi()) {
+    try { window.pywebview.api.move_by(dx, dy); } catch (e) {}
+  }
+}
+
 document.getElementById("dragBar").addEventListener("mousedown", (e) => {
   if (e.button !== 0) return;
   if (e.target.closest(".tbtn") || e.target.closest(".venue")) return;
-  if (hasApi()) window.pywebview.api.begin_drag();
+  e.preventDefault();
+  dragging = true;
+  lastScreenX = e.screenX;
+  lastScreenY = e.screenY;
+});
+
+window.addEventListener("mousemove", (e) => {
+  if (!dragging) return;
+  const dpr = window.devicePixelRatio || 1;
+  pendingDx += (e.screenX - lastScreenX) * dpr;
+  pendingDy += (e.screenY - lastScreenY) * dpr;
+  lastScreenX = e.screenX;
+  lastScreenY = e.screenY;
+  if (!rafPending) {
+    rafPending = true;
+    requestAnimationFrame(flushMove);
+  }
+});
+
+window.addEventListener("mouseup", () => {
+  dragging = false;
+  pendingDx = 0;
+  pendingDy = 0;
 });
 
 // ---- 场次徽章：点一下切到下一个场（富豪→新贵→大众→…） ----
@@ -619,7 +653,8 @@ async function autoFit() {
 
 window.addEventListener("pywebviewready", () => {
   if (!hasApi()) return;
-  document.getElementById("btnThrough").classList.add("on");
+  // 默认不穿透：按钮不点亮，鼠标可直接拖拽/点按
+  document.getElementById("btnThrough").classList.remove("on");
   setTimeout(autoFit, 350);
   setTimeout(() => { fitted = false; autoFit(); }, 1400);
 });
