@@ -557,12 +557,9 @@ class AppEngine:
             return
         if actual <= 0:
             return
-        sig = (
-            actual,
-            db.get("winning_bid"),
-            bool(db.get("won")),
-            db.get("my_profit"),
-        )
+        # 只比「实际价值」这一个字段：成交价/是否拍得/收益都容易因 OCR 抖动变化，
+        # 任何一个跳变都会把确认计数重置，导致结算迟迟不触发（用户反馈"等好久"）。
+        sig = actual
         if sig != self._debrief_sig:
             self._debrief_sig = sig
             self._debrief_hits = 1

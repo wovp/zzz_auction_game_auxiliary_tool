@@ -207,6 +207,17 @@
     border-top: 1px solid rgba(255,255,255,0.06);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
+
+  /* 记账完成：绿框脉冲 + 三声提示音，确保一眼/一听就知道 */
+  .settle.done {
+    border-color: rgba(74, 222, 128, 0.6) !important;
+    animation: settlePulse 0.9s ease-out 2;
+  }
+  @keyframes settlePulse {
+    0%   { transform: scale(1);    box-shadow: 0 0 0 0 rgba(74,222,128,0.55); }
+    50%  { transform: scale(1.02); }
+    100% { transform: scale(1);    box-shadow: 0 0 0 14px rgba(74,222,128,0); }
+  }
 </style>
 </head>
 <body>
@@ -291,6 +302,7 @@ function beep(kind) {
     const now = audioCtx.currentTime;
     // 不同事件不同音调：可出价=清脆双音，谨慎=单音，放弃/超价=低沉双音
     const seq = kind === "go" ? [[880,0,0.09],[1320,0.11,0.12]]
+              : kind === "settle" ? [[660,0,0.10],[880,0.12,0.10],[1180,0.26,0.20]]
               : kind === "warn" ? [[520,0,0.13]]
               : kind === "stop" ? [[300,0,0.16],[240,0.18,0.18]]
               : [[660,0,0.07]];
@@ -310,6 +322,7 @@ function beep(kind) {
 // 状态跟踪：只在关键状态变化时响，避免每秒都叫
 let LAST_SIGNAL = "";   // go / careful / stop
 let LAST_PHASE = "";
+let LAST_SETTLE_TS = 0; // 上一局结算时间戳，用于"只响一次"
 let LAST_BEST_CLUE = "";
 
 function wan(n) {
@@ -430,19 +443,27 @@ function renderClues(st) {
 function renderSettle(st, rec) {
   const el = document.getElementById("settle");
   const inDebrief = st.screen_type === "debrief" || !!(rec && rec.seen_debrief);
-  if (!inDebrief) { el.className = "settle"; return; }
-  el.className = "settle show";
+  if (!inDebrief) { el.className = "settle"; el.classList.remove("done"); return; }
+  if (!el.classList.contains("show")) el.className = "settle show";
   const ls = rec && rec.last_settlement;
   const fresh = ls && (Date.now() / 1000 - (ls.ts || 0) < 90);
   const title = document.getElementById("settleTitle");
   if (fresh && !(rec && rec.active)) {
     const p = ls.net_profit || 0;
-    title.innerHTML = `✅ 已自动记账 · 净收益 <b style="color:${p >= 0 ? "#4ade80" : "#ef4444"}">${p >= 0 ? "+" : ""}${p.toLocaleString("en-US")}</b>`;
+    // 记账完成：响三声上扬提示（每局只响一次）
+    const ts = (ls.ts || 0);
+    if (ts && Math.abs(ts - LAST_SETTLE_TS) > 1) {
+      LAST_SETTLE_TS = ts;
+      beep("settle");
+    }
+    title.innerHTML = `✅ 记账完成 · 净收益 <b style="color:${p >= 0 ? "#4ade80" : "#ef4444"}">${p >= 0 ? "+" : ""}${p.toLocaleString("en-US")}</b>`;
     document.getElementById("settleHint").textContent =
       `实际 ${(ls.actual_value || 0).toLocaleString("en-US")} · ${ls.won ? "已拍得" : "未拍得"} · 已写入记录`;
+    el.classList.add("done");
   } else {
+    el.classList.remove("done");
     title.innerHTML = `本局结束 · 已记录 <span id="settleRounds">${(rec && rec.rounds) || 0}</span> 轮过程`;
-    document.getElementById("settleHint").textContent = "正在自动记账，稍等 2 秒…";
+    document.getElementById("settleHint").textContent = "正在读取结算页…";
   }
 }
 
