@@ -234,7 +234,11 @@ class BoardVisionParser:
             if sc > best_score:
                 best_score = sc
                 best_rec = rec
-        return best_rec if best_score >= 0.58 else None
+        if best_rec is None or best_score < 0.58:
+            return None
+        out = dict(best_rec)
+        out["_score"] = best_score
+        return out
 
     def _classify_cell_color(self, hsv_720: np.ndarray, r: int, c: int) -> Tuple[str, Optional[int]]:
         """Classify cell (r, c) into ('empty'|'grey'|'q', quality_or_None)."""
@@ -488,13 +492,18 @@ class BoardVisionParser:
             cat_id = None if unrevealed else self._match_category_icon(gray, r0, c0, r1, c1)
             is_full = False
             exact_id = None
-            if cat_id is None and has_outline:
-                matched = self._match_full_sprite(f720, r0, c0, r1, c1, q)
-                if matched is not None:
-                    is_full = True
-                    exact_id = int(matched["item_id"])
-                    cat_id = int(matched["category_id"])
-                    q = int(matched["quality"])
+            # 「揭示所有信息」类线索生效后，盘面物品会从「色块+品类图标」变成完整缩略图，
+            # 此时可以精确匹配到具体藏品。实测色块模式的相似度上限只有 0.57，
+            # 所以用 0.72 作为「确实是缩略图」的判据，不会误命中。
+            sprite = None if unrevealed or not has_outline else self._match_full_sprite(
+                f720, r0, c0, r1, c1, q
+            )
+            sprite_score = float((sprite or {}).get("_score", 0.0))
+            if sprite is not None and (sprite_score >= 0.72 or cat_id is None):
+                is_full = True
+                exact_id = int(sprite["item_id"])
+                cat_id = int(sprite["category_id"])
+                q = int(sprite["quality"])
             items.append(
                 BoardItem(
                     r0=r0,
@@ -982,7 +991,7 @@ class BoardVisionParser:
     # 候选线索描述 → 可揭示的信息维度。
     # 游戏固定句式：「随机显示N件藏品的品质/品类/轮廓/价值」「随机显示N件藏品的品质和轮廓」
     _CLUE_DESC_RE = re.compile(
-        r"随机(?:显示|展示)\s*(\d+)\s*件藏品(?:的)?[\s,，]*(.+?)[。.]?$"
+        r"(?:随机)?(?:显示|展示|揭示|公开)\s*(\d+)\s*件藏品(?:的)?[\s,，]*(.+?)[。.]?$"
     )
 
     def parse_candidate_clues(self, frame_bgr: np.ndarray) -> List[CandidateClue]:
@@ -1025,14 +1034,21 @@ class BoardVisionParser:
             if kind == "reveal":
                 cnt = int(m.group(1))
                 detail = m.group(2)
-                if "品质" in detail or "稀有度" in detail:
-                    kinds.append("quality")
-                if "品类" in detail or "类型" in detail or "种类" in detail:
-                    kinds.append("category")
-                if "轮廓" in detail or "形状" in detail:
-                    kinds.append("outline")
-                if "价值" in detail:
-                    kinds.append("value")
+                # 最强线索：「显示/揭示 N 件藏品的所有信息」= 品质+品类+轮廓+价值全给，
+                # 等于直接锁定具体藏品，必须按四维全开处理，否则整张卡会被丢弃。
+                if any(
+                    k in detail for k in ("所有信息", "全部信息", "完整信息", "全部资料", "全部属性")
+                ):
+                    kinds.extend(["quality", "category", "outline", "value"])
+                else:
+                    if "品质" in detail or "稀有度" in detail:
+                        kinds.append("quality")
+                    if "品类" in detail or "类型" in detail or "种类" in detail:
+                        kinds.append("category")
+                    if "轮廓" in detail or "形状" in detail:
+                        kinds.append("outline")
+                    if "价值" in detail:
+                        kinds.append("value")
             elif kind == "count":
                 cnt = 1
                 kinds.append("count")
