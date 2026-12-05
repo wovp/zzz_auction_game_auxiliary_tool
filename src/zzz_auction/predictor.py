@@ -750,6 +750,30 @@ class AuctionPredictor:
             1 for bi in board_items if not bi.has_outline
         )
 
+        # 未揭示格占比高时（>15%），已展示部分可能只覆盖了盲盒较小比例，
+        # 仅按已展示估值会系统性偏低（实测 ebcd 34/89 格未揭示，低估 66%）。
+        # 这里用参考区间中点回补「未揭示部分应占的份额」。
+        _unk_cells = float(np.dot(sim_unk_cells, sim_weights))
+        _unk_val = float(np.dot(sim_unknowns, sim_weights))
+        if (
+            has_unrevealed
+            and _unk_cells > 0
+            and clues.ref_min
+            and clues.ref_max
+            and float(clues.ref_max) > float(clues.ref_min)
+        ):
+            _ratio = _unk_cells / max(1.0, _unk_cells + revealed_cells)
+            if _ratio >= 0.15:
+                _mid = (float(clues.ref_min) + float(clues.ref_max)) / 2.0
+                _known = max(0.0, expected_total - _unk_val)
+                _filled = _known + max(0.0, _mid - _known) * _ratio
+                if _filled > expected_total:
+                    expected_total = _filled
+                    notes.append(
+                        f"有 {_unk_cells:.0f} 格未揭示（占 {_ratio*100:.0f}%），"
+                        f"已按参考区间中点 {_mid:,.0f} 回补未展示部分。"
+                    )
+
         return PredictionResult(
             expected_total=round(expected_total, 0),
             median_total=round(p50, 0),
