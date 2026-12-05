@@ -54,11 +54,23 @@ class AuctionPredictor:
         self.rng = np.random.default_rng(seed)
 
     def _build_pool_arrays(
-        self, items: List[Collectible], uniform: bool = False
+        self,
+        items: List[Collectible],
+        uniform: bool = False,
+        avg_hint: Optional[float] = None,
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """uniform=True：品质已由盘面确定时按层内均匀分布，
-        不再套用「层内高价更稀有」的衰减权重（否则 S 级 40 万会被压到 15 万）。"""
+        不再套用「层内高价更稀有」的衰减权重（否则 S 级 40 万会被压到 15 万）。
+
+        avg_hint：线索给出的「该品质/该占格/该品类的平均单件价值」。
+        候选池按比例缩放到这个均值——这是让线索真正「收缩范围」的关键：
+        实测 82ad 的 S 级候选池均值 63 万、线索说 28.4 万，仅靠软权重根本压不住。
+        """
         values = np.array([it.value for it in items], dtype=np.float64)
+        if avg_hint is not None and len(values) > 0:
+            _mean = float(values.mean())
+            if _mean > 0 and avg_hint > 0:
+                values = values * (float(avg_hint) / _mean)
         cells = np.array([it.occupied_cells for it in items], dtype=np.int32)
         quals = np.array([it.quality for it in items], dtype=np.int32)
         cats = np.array([it.category_id for it in items], dtype=np.int32)
@@ -300,8 +312,25 @@ class AuctionPredictor:
                 if filtered:
                     cands = filtered
 
+            # 线索给出的均价：品质 > 占格 > 品类（越具体越优先）
+            avg_hint: Optional[float] = None
+            if bi.quality is not None:
+                _qc = clues.by_quality.get(bi.quality)
+                if _qc is not None and _qc.avg_value:
+                    avg_hint = float(_qc.avg_value)
+            if avg_hint is None:
+                _sc = clues.by_cell_size.get(bi.cells)
+                if _sc is not None and _sc.avg_value:
+                    avg_hint = float(_sc.avg_value)
+            if avg_hint is None and bi.category_id is not None:
+                _cc = clues.by_category.get(bi.category_id)
+                if _cc is not None and _cc.avg_value:
+                    avg_hint = float(_cc.avg_value)
+
             # 品质已识别的物品按层内均匀分布估值；品质未知时才用场馆稀有度先验
-            vals, _, _, _, probs = self._build_pool_arrays(cands, uniform=bi.quality is not None)
+            vals, _, _, _, probs = self._build_pool_arrays(
+                cands, uniform=bi.quality is not None, avg_hint=avg_hint
+            )
             item_candidates.append(cands)
             item_probs.append(probs)
 
@@ -406,11 +435,26 @@ class AuctionPredictor:
             ]
 
         # Precompute pool arrays ONCE outside the Monte Carlo loop
-        def _pack(items: List[Collectible]) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-            return self._build_pool_arrays(items)  # vals, cells, quals, cats, probs
+        def _pack(
+            items: List[Collectible], hint: Optional[float] = None
+        ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+            return self._build_pool_arrays(items, avg_hint=hint)
 
-        q_pool_arrs = {q: _pack(lst) for q, lst in q_pools.items()}
-        c_pool_arrs = {cid: _pack(lst) for cid, lst in c_pools.items()}
+        # 约束品质的候选池同样按线索均价缩放，否则补进来的「缺失件」还是按图鉴虚高估
+        q_pool_arrs = {
+            q: _pack(
+                lst,
+                (clues.by_quality[q].avg_value if clues.by_quality.get(q) and clues.by_quality[q].avg_value else None),
+            )
+            for q, lst in q_pools.items()
+        }
+        c_pool_arrs = {
+            cid: _pack(
+                lst,
+                (clues.by_category[cid].avg_value if clues.by_category.get(cid) and clues.by_category[cid].avg_value else None),
+            )
+            for cid, lst in c_pools.items()
+        }
         free_pool_arr = _pack(free_pool)
 
         # 4. Run Monte Carlo simulations
