@@ -4,15 +4,22 @@ import json
 import threading
 import time
 import uuid
+import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from pydantic import BaseModel, Field
 
-DEFAULT_RECORDS_PATH = Path(__file__).resolve().parents[2] / "data" / "match_records.jsonl"
-DEFAULT_CLUE_EVENTS_PATH = Path(__file__).resolve().parents[2] / "data" / "clue_events.jsonl"
-DEFAULT_SHOTS_DIR = Path(__file__).resolve().parents[2] / "data" / "shots"
+DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+DEFAULT_MATCHES_DIR = DATA_DIR / "matches"
+ARCHIVE_DIRNAME = "archive"
+ARCHIVE_BATCH = 50  # 每满 50 局整批压缩归档
+
+# 旧版单文件存储（用于一次性迁移）
+LEGACY_RECORDS_PATH = DATA_DIR / "match_records.jsonl"
+LEGACY_CLUE_EVENTS_PATH = DATA_DIR / "clue_events.jsonl"
+LEGACY_SHOTS_DIR = DATA_DIR / "shots"
 
 
 class RoundSnapshot(BaseModel):
@@ -27,7 +34,7 @@ class RoundSnapshot(BaseModel):
     clue_cost_spent: int = 0
     total_cost: int = 0
     prediction: Dict[str, Any] = Field(default_factory=dict)
-    # 复盘用：该帧截图（相对 data/shots 的路径）、当时的候选线索与参考区间
+    # 复盘用：该帧截图（相对本局目录的路径，如 "shots/r1_buy_183000.jpg"）
     shot: Optional[str] = None
     candidate_clues: List[dict] = Field(default_factory=list)
     ref_min: Optional[int] = None
@@ -77,57 +84,175 @@ class MatchRecord(BaseModel):
     status: str = "in_progress"  # in_progress / settled / abandoned
 
 
+def _rm_tree(path: Path) -> None:
+    """递归删除目录（先文件后目录，避免 rm -rf 式粗放删除）。"""
+    if not path.exists():
+        return
+    for p in sorted(path.rglob("*"), key=lambda x: len(x.parts), reverse=True):
+        try:
+            if p.is_file():
+                p.unlink()
+            elif p.is_dir():
+                p.rmdir()
+        except Exception:
+            pass
+    try:
+        path.rmdir()
+    except Exception:
+        pass
+
+
 class MatchRecorder:
-    """追加式对局记录器：每局一条 JSONL，写时原子追加，读时按顺序解析。"""
+    """按局分目录存储：
+
+        data/matches/{match_id}/
+            match.json           该局完整记录（rounds + settlement）
+            clue_events.jsonl   该局线索事件
+            shots/*.jpg          该局截图
+        data/matches/archive/batch-0001.zip
+            每满 50 局整批压缩，原目录删除
+    """
 
     def __init__(
         self,
-        path: Path = DEFAULT_RECORDS_PATH,
-        clue_events_path: Path = DEFAULT_CLUE_EVENTS_PATH,
-        shots_dir: Path = DEFAULT_SHOTS_DIR,
+        matches_dir: Path = DEFAULT_MATCHES_DIR,
+        legacy_records_path: Path = LEGACY_RECORDS_PATH,
+        legacy_clue_events_path: Path = LEGACY_CLUE_EVENTS_PATH,
+        legacy_shots_dir: Path = LEGACY_SHOTS_DIR,
     ) -> None:
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.clue_events_path = Path(clue_events_path)
-        self.shots_dir = Path(shots_dir)
-        self.shots_dir.mkdir(parents=True, exist_ok=True)
+        self.matches_dir = Path(matches_dir)
+        self.archive_dir = self.matches_dir / ARCHIVE_DIRNAME
+        self.matches_dir.mkdir(parents=True, exist_ok=True)
+        self.archive_dir.mkdir(parents=True, exist_ok=True)
+
+        self._legacy_records = Path(legacy_records_path)
+        self._legacy_clues = Path(legacy_clue_events_path)
+        self._legacy_shots = Path(legacy_shots_dir)
         self._lock = threading.RLock()
         self._current: Optional[MatchRecord] = None
-        # 最近一次快照的指纹，用于跳过无变化的重复记录
         self._last_fingerprint: str = ""
+        self._archive_cache: Dict[str, List[MatchRecord]] = {}
+        # read_all 聚合缓存：局数多时避免每次请求都重新解析几十 MB
+        self._cache_ts: float = 0.0
+        self._cache_recs: List[MatchRecord] = []
+        self.migrate_legacy()
 
-    # ---------- 生命周期 ----------
-    def _cleanup_shots(self, keep: int = 30) -> None:
-        """只保留最近 N 局的截图，避免磁盘无限增长。"""
+    # ---------- 路径 ----------
+    @property
+    def shots_dir(self) -> Path:
+        """兼容旧调用：截图根目录（实际在 {matches_dir}/{id}/shots）。"""
+        return self.matches_dir
+
+    @property
+    def current_shot_dir(self) -> Optional[Path]:
+        if not self._current:
+            return None
+        return self.matches_dir / self._current.match_id / "shots"
+
+    def _match_dir(self, match_id: str) -> Path:
+        return self.matches_dir / match_id
+
+    def _completed_dirs(self) -> List[Path]:
+        """已有 match.json 的局目录（进行中的局不参与归档）。"""
+        out = []
         try:
-            if not self.shots_dir.exists():
-                return
-            dirs = sorted(
-                [d for d in self.shots_dir.iterdir() if d.is_dir()],
-                key=lambda d: d.stat().st_mtime,
-                reverse=True,
-            )
-            for d in dirs[keep:]:
-                for f in d.iterdir():
-                    try:
-                        f.unlink()
-                    except Exception:
-                        pass
-                try:
-                    d.rmdir()
-                except Exception:
-                    pass
+            for d in self.matches_dir.iterdir():
+                if d.is_dir() and d.name != ARCHIVE_DIRNAME and (d / "match.json").exists():
+                    out.append(d)
         except Exception:
             pass
+        return out
 
+    @staticmethod
+    def _dir_started_at(d: Path) -> float:
+        try:
+            data = json.loads((d / "match.json").read_text(encoding="utf-8"))
+            return float(data.get("started_at") or 0.0)
+        except Exception:
+            try:
+                return d.stat().st_mtime
+            except Exception:
+                return 0.0
+
+    # ---------- 迁移旧版单文件 ----------
+    def migrate_legacy(self) -> None:
+        """把旧版 match_records.jsonl / clue_events.jsonl / data/shots 拆到各局目录。"""
+        with self._lock:
+            migrated = 0
+            if self._legacy_records.exists():
+                try:
+                    for line in self._legacy_records.read_text(encoding="utf-8").splitlines():
+                        if not line.strip():
+                            continue
+                        try:
+                            rec = MatchRecord.model_validate_json(line)
+                        except Exception:
+                            continue
+                        folder = self._match_dir(rec.match_id)
+                        (folder / "shots").mkdir(parents=True, exist_ok=True)
+                        for snap in rec.rounds:
+                            if not snap.shot:
+                                continue
+                            src = self._legacy_shots / snap.shot
+                            dst = folder / "shots" / Path(snap.shot).name
+                            if src.exists() and not dst.exists():
+                                try:
+                                    src.replace(dst)
+                                except Exception:
+                                    pass
+                            snap.shot = f"shots/{Path(snap.shot).name}"
+                        self._write_match(rec)
+                        migrated += 1
+                except Exception:
+                    pass
+                try:
+                    self._legacy_records.rename(
+                        self._legacy_records.with_suffix(".migrated.bak")
+                    )
+                except Exception:
+                    pass
+
+            if self._legacy_clues.exists():
+                try:
+                    by_id: Dict[str, List[str]] = {}
+                    for line in self._legacy_clues.read_text(encoding="utf-8").splitlines():
+                        if not line.strip():
+                            continue
+                        try:
+                            ev = ClueEvent.model_validate_json(line)
+                        except Exception:
+                            continue
+                        by_id.setdefault(ev.match_id, []).append(line)
+                    for match_id, lines in by_id.items():
+                        folder = self._match_dir(match_id)
+                        if not folder.exists():
+                            continue
+                        with (folder / "clue_events.jsonl").open("a", encoding="utf-8") as f:
+                            for line in lines:
+                                f.write(line + "\n")
+                except Exception:
+                    pass
+                try:
+                    self._legacy_clues.rename(
+                        self._legacy_clues.with_suffix(".migrated.bak")
+                    )
+                except Exception:
+                    pass
+
+            if migrated:
+                self._maybe_archive()
+
+    # ---------- 生命周期 ----------
     def start_match(self, venue: str, entry_fee: int) -> MatchRecord:
         with self._lock:
-            self._cleanup_shots()
             self._current = MatchRecord(
                 match_id=time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4],
                 venue=venue,
                 entry_fee=entry_fee,
                 started_at=time.time(),
+            )
+            (self._match_dir(self._current.match_id) / "shots").mkdir(
+                parents=True, exist_ok=True
             )
             self._last_fingerprint = ""
             return self._current
@@ -144,7 +269,8 @@ class MatchRecorder:
             if self._current and self._current.status == "in_progress":
                 self._current.status = "abandoned"
                 self._current.ended_at = time.time()
-                self._append(self._current)
+                self._write_match(self._current)
+                self._maybe_archive()
             self._current = None
             self._last_fingerprint = ""
 
@@ -215,7 +341,7 @@ class MatchRecorder:
         cards: Optional[List[dict]] = None,
         detail: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """记录线索生命周期（候选出现/购买/解析），追加到独立的 JSONL。"""
+        """记录线索生命周期（候选出现/购买/解析），追加到本局目录。"""
         with self._lock:
             if not self._current:
                 return
@@ -228,27 +354,61 @@ class MatchRecorder:
                 cards=cards or [],
                 detail=detail or {},
             )
-            with self.clue_events_path.open("a", encoding="utf-8") as f:
-                f.write(ev.model_dump_json(ensure_ascii=False) + "\n")
+            path = self._match_dir(self._current.match_id) / "clue_events.jsonl"
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("a", encoding="utf-8") as f:
+                    f.write(ev.model_dump_json(ensure_ascii=False) + "\n")
+            except Exception:
+                pass
 
     def read_clue_events(self, match_id: Optional[str] = None, limit: int = 500) -> List[ClueEvent]:
         with self._lock:
-            if not self.clue_events_path.exists():
-                return []
             out: List[ClueEvent] = []
-            with self.clue_events_path.open("r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        ev = ClueEvent.model_validate_json(line)
-                    except Exception:
-                        continue
-                    if match_id and ev.match_id != match_id:
-                        continue
-                    out.append(ev)
+            if match_id:
+                p = self._match_dir(match_id) / "clue_events.jsonl"
+                if p.exists():
+                    out = self._parse_clue_lines(p.read_text(encoding="utf-8"))
+                else:
+                    out = self._read_clue_from_archive(match_id)
+            else:
+                for d in self._completed_dirs():
+                    p = d / "clue_events.jsonl"
+                    if p.exists():
+                        out.extend(self._parse_clue_lines(p.read_text(encoding="utf-8")))
+                for z in sorted(self.archive_dir.glob("batch-*.zip")):
+                    for rec in self._read_archive(z):
+                        out.extend(self._read_clue_from_archive(rec.match_id, archive=z))
+            out.sort(key=lambda e: e.ts)
             return out[-limit:]
+
+    @staticmethod
+    def _parse_clue_lines(text: str) -> List[ClueEvent]:
+        out = []
+        for line in text.splitlines():
+            if not line.strip():
+                continue
+            try:
+                out.append(ClueEvent.model_validate_json(line))
+            except Exception:
+                continue
+        return out
+
+    def _read_clue_from_archive(
+        self, match_id: str, archive: Optional[Path] = None
+    ) -> List[ClueEvent]:
+        targets = [archive] if archive else sorted(self.archive_dir.glob("batch-*.zip"))
+        for z in targets:
+            if z is None:
+                continue
+            try:
+                with zipfile.ZipFile(z) as zf:
+                    name = f"{match_id}/clue_events.jsonl"
+                    if name in zf.namelist():
+                        return self._parse_clue_lines(zf.read(name).decode("utf-8"))
+            except Exception:
+                continue
+        return []
 
     # ---------- 结算 ----------
     def settle(
@@ -296,33 +456,112 @@ class MatchRecorder:
             rec.settlement = settlement
             rec.status = "settled"
             rec.ended_at = settlement.ts
-            self._append(rec)
+            self._write_match(rec)
+            self._maybe_archive()
             self._current = None
             self._last_fingerprint = ""
             return settlement
 
     # ---------- 持久化 ----------
-    def _append(self, rec: MatchRecord) -> None:
-        with self.path.open("a", encoding="utf-8") as f:
-            f.write(rec.model_dump_json(ensure_ascii=False) + "\n")
+    def _invalidate_cache(self) -> None:
+        self._cache_ts = 0.0
+        self._cache_recs = []
 
-    def read_all(self, limit: int = 100) -> List[MatchRecord]:
+    def _write_match(self, rec: MatchRecord) -> None:
+        folder = self._match_dir(rec.match_id)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            tmp = folder / "match.json.tmp"
+            tmp.write_text(rec.model_dump_json(indent=1, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(folder / "match.json")
+            self._invalidate_cache()
+        except Exception:
+            pass
+
+    # ---------- 读取 ----------
+    def _read_archive(self, zpath: Path) -> List[MatchRecord]:
+        key = f"{zpath.name}:{int(zpath.stat().st_mtime)}"
+        cached = self._archive_cache.get(key)
+        if cached is not None:
+            return cached
+        recs: List[MatchRecord] = []
+        try:
+            with zipfile.ZipFile(zpath) as zf:
+                for name in zf.namelist():
+                    if name.endswith("/match.json"):
+                        try:
+                            recs.append(MatchRecord.model_validate_json(zf.read(name)))
+                        except Exception:
+                            continue
+        except Exception:
+            return []
+        self._archive_cache[key] = recs
+        return recs
+
+    def read_all(self, limit: int = 100, include_archive: bool = True) -> List[MatchRecord]:
         with self._lock:
-            if not self.path.exists():
-                return []
-            # 同一 match_id 后写的版本覆盖前一条（用于结算修正，不重复统计）
+            # 5 秒内的重复查询直接走缓存（stats + records 会连续各读一次）
+            if include_archive and self._cache_recs and (time.time() - self._cache_ts) < 5.0:
+                return self._cache_recs[-limit:]
             by_id: Dict[str, MatchRecord] = {}
-            with self.path.open("r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        rec = MatchRecord.model_validate_json(line)
-                    except Exception:
-                        continue
-                    by_id[rec.match_id] = rec
-            return list(by_id.values())[-limit:]
+            for d in self._completed_dirs():
+                try:
+                    rec = MatchRecord.model_validate_json(
+                        (d / "match.json").read_text(encoding="utf-8")
+                    )
+                except Exception:
+                    continue
+                by_id[rec.match_id] = rec
+            if include_archive:
+                for z in sorted(self.archive_dir.glob("batch-*.zip")):
+                    for rec in self._read_archive(z):
+                        by_id.setdefault(rec.match_id, rec)
+            ordered = sorted(by_id.values(), key=lambda r: r.started_at)
+            if include_archive:
+                self._cache_recs = ordered
+                self._cache_ts = time.time()
+            return ordered[-limit:]
+
+    def find_match(self, match_id: str) -> Optional[MatchRecord]:
+        """按 id 取单局：先查目录，再查归档 zip。"""
+        with self._lock:
+            if self._current and self._current.match_id == match_id:
+                return self._current
+            p = self._match_dir(match_id) / "match.json"
+            if p.exists():
+                try:
+                    return MatchRecord.model_validate_json(p.read_text(encoding="utf-8"))
+                except Exception:
+                    return None
+            for z in sorted(self.archive_dir.glob("batch-*.zip")):
+                try:
+                    with zipfile.ZipFile(z) as zf:
+                        name = f"{match_id}/match.json"
+                        if name in zf.namelist():
+                            return MatchRecord.model_validate_json(zf.read(name))
+                except Exception:
+                    continue
+            return None
+
+    def read_shot(self, match_id: str, filename: str) -> Optional[bytes]:
+        """读取截图字节：支持本局目录与归档 zip。"""
+        filename = Path(filename).name
+        with self._lock:
+            p = self._match_dir(match_id) / "shots" / filename
+            if p.exists():
+                try:
+                    return p.read_bytes()
+                except Exception:
+                    return None
+            for z in sorted(self.archive_dir.glob("batch-*.zip")):
+                try:
+                    with zipfile.ZipFile(z) as zf:
+                        name = f"{match_id}/shots/{filename}"
+                        if name in zf.namelist():
+                            return zf.read(name)
+                except Exception:
+                    continue
+            return None
 
     def amend_last(
         self,
@@ -345,9 +584,41 @@ class MatchRecorder:
                     f"{rec.settlement.notes} | {notes}" if rec.settlement.notes else notes
                 )
             rec.settlement.ts = time.time()
-            self._append(rec)
+            self._write_match(rec)
             return rec
 
+    # ---------- 归档 ----------
+    def _next_batch_index(self) -> int:
+        return len(list(self.archive_dir.glob("batch-*.zip"))) + 1
+
+    def _maybe_archive(self) -> None:
+        """每满 50 局把最早的 50 局整批压缩，然后删除原目录。"""
+        with self._lock:
+            dirs = self._completed_dirs()
+            if len(dirs) < ARCHIVE_BATCH:
+                return
+            dirs.sort(key=self._dir_started_at)
+            batch = dirs[:ARCHIVE_BATCH]
+            idx = self._next_batch_index()
+            zip_path = self.archive_dir / f"batch-{idx:04d}.zip"
+            try:
+                with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                    for d in batch:
+                        for f in d.rglob("*"):
+                            if f.is_file():
+                                zf.write(f, str(f.relative_to(self.matches_dir)))
+            except Exception:
+                try:
+                    zip_path.unlink()
+                except Exception:
+                    pass
+                return
+            for d in batch:
+                _rm_tree(d)
+            self._archive_cache.clear()
+            self._invalidate_cache()
+
+    # ---------- 统计 ----------
     def stats(self) -> Dict[str, Any]:
         """汇总统计：总量、胜率、总盈亏、按场馆拆分、预测误差。"""
         recs = [r for r in self.read_all(limit=10000) if r.settlement is not None]

@@ -10,7 +10,7 @@ from typing import Optional
 
 import cv2
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -145,8 +145,9 @@ class AppEngine:
         # 盘面还没识别出东西时先不存，避免留一堆空白帧
         if state.screen_type == "board" and len(state.board_items) < 5:
             return None
-        match_id = self.recorder.current.match_id
-        folder = self.recorder.shots_dir / match_id
+        folder = self.recorder.current_shot_dir
+        if folder is None:
+            return None
         slug = PHASE_SLUG.get(state.phase, "x")
         name = f"r{state.round_num}_{slug}_{time.strftime('%H%M%S')}.jpg"
         try:
@@ -159,7 +160,7 @@ class AppEngine:
                 )
             cv2.imwrite(str(folder / name), small, [cv2.IMWRITE_JPEG_QUALITY, 85])
             self._shot_key = key
-            return f"{match_id}/{name}"
+            return f"shots/{name}"
         except Exception as exc:
             log(f"截图保存失败：{exc}", logging.WARNING)
             return None
@@ -651,9 +652,16 @@ def amend_last_settlement(req: AmendReq):
 
 @app.get("/api/records")
 def get_records(limit: int = 100):
+    # 只返回摘要：完整 rounds（含盘面物品）走 /api/rounds/{id}，
+    # 否则 50 局一起返回会有几十 MB，前端会卡死。
     recs = engine.recorder.read_all(limit=limit)
+    brief = []
+    for r in recs:
+        item = r.model_dump(exclude={"rounds"})
+        item["round_count"] = len(r.rounds)
+        brief.append(item)
     return {
-        "records": [r.model_dump() for r in recs],
+        "records": brief,
         "stats": engine.recorder.stats(),
     }
 
@@ -676,25 +684,17 @@ def get_calibration():
 
 @app.get("/shots/{match_id}/{filename}")
 def get_shot(match_id: str, filename: str):
-    """轮次截图（data/shots/{match_id}/{filename}）。"""
-    safe_dir = Path(match_id).name
-    safe_file = Path(filename).name
-    path = engine.recorder.shots_dir / safe_dir / safe_file
-    if not path.exists():
+    """轮次截图：支持本局目录与归档 zip。"""
+    data = engine.recorder.read_shot(Path(match_id).name, Path(filename).name)
+    if not data:
         raise HTTPException(status_code=404, detail="截图不存在")
-    return FileResponse(str(path))
+    return Response(content=data, media_type="image/jpeg")
 
 
 @app.get("/api/rounds/{match_id}")
 def get_match_rounds(match_id: str):
     """一局的完整回放：每轮截图 + 当时的识别内容 + 决策 + 线索事件。"""
-    rec = None
-    current = engine.recorder.current
-    if current is not None and current.match_id == match_id:
-        rec = current  # 进行中的局还没落盘，直接读内存
-    if rec is None:
-        recs = engine.recorder.read_all(limit=500)
-        rec = next((r for r in recs if r.match_id == match_id), None)
+    rec = engine.recorder.find_match(match_id)
     if rec is None:
         raise HTTPException(status_code=404, detail="对局不存在")
 
@@ -720,7 +720,7 @@ def get_match_rounds(match_id: str):
                 "total_cost": r.total_cost,
                 "ref_min": r.ref_min,
                 "ref_max": r.ref_max,
-                "shot_url": f"/shots/{r.shot}" if r.shot else None,
+                "shot_url": f"/shots/{rec.match_id}/{Path(r.shot).name}" if r.shot else None,
                 "candidate_clues": r.candidate_clues,
                 "decision": r.decision,
                 "prediction": {

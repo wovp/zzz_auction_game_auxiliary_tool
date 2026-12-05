@@ -19,10 +19,15 @@ Thumbs.db
 .idea/
 
 # Runtime data: 对局记录、运行日志、sprite 向量缓存（本地生成，不入库）
+# 对局数据（一局一目录 + 归档 zip）全部本地保留，不入库
+data/matches/
+# 旧版单文件与迁移备份
 data/match_records.jsonl
 data/match_records.jsonl.*
+data/match_records*.bak
 data/clue_events.jsonl
 data/clue_events.jsonl.*
+data/clue_events*.bak
 data/app.log
 data/app.log.*
 data/shots/

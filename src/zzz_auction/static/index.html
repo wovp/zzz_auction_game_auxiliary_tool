@@ -724,7 +724,7 @@
           const profit = st ? st.net_profit : null;
           const color = profit == null ? "var(--muted)" : (profit >= 0 ? "var(--green)" : "var(--red)");
           const err = st && st.actual_value > 0 ? st.predicted_expected - st.actual_value : null;
-          const rounds = (r.rounds || []).length;
+          const rounds = (r.round_count != null ? r.round_count : (r.rounds || []).length);
           const t = new Date(r.started_at*1000).toLocaleString("zh-CN",{hour12:false});
           return `<div style="padding:7px 4px;border-bottom:1px solid var(--border);">
             <span style="color:var(--muted);">${t}</span> · ${venueName(r.venue)} · ${r.status} · ${rounds}轮快照
