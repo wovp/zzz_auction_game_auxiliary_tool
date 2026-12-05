@@ -137,20 +137,36 @@ class AppEngine:
                 self._pred_queue.task_done()
 
     def _maybe_save_shot(self, frame_bgr, state: MatchState) -> Optional[str]:
-        """每轮/每阶段保存首张截图（等盘面识别到内容再存），返回相对路径。"""
-        if not state.in_auction or not self.recorder.has_current():
+        """每轮/每阶段（含结算页）保存首张截图，返回相对路径。"""
+        if not self.recorder.has_current():
             return None
-        key = (state.round_num, state.screen_type, state.phase)
+        if state.screen_type == "debrief":
+            # 结算页专门存一张：用来核对「实际物品/实际价值」与盘面展示数量的差异。
+            # 等一帧再存，避免存到开箱动画还没展开的瞬间。
+            if self._debrief_hits < 1:
+                return None
+            key = ("debrief", 0, "debrief")
+            slug = "debrief"
+            prefix = ""
+        else:
+            if not state.in_auction:
+                return None
+            key = (state.round_num, state.screen_type, state.phase)
+            # 盘面还没识别出东西时先不存，避免留一堆空白帧
+            if state.screen_type == "board" and len(state.board_items) < 5:
+                return None
+            slug = PHASE_SLUG.get(state.phase, "x")
+            prefix = f"r{state.round_num}"
         if key == self._shot_key:
-            return None
-        # 盘面还没识别出东西时先不存，避免留一堆空白帧
-        if state.screen_type == "board" and len(state.board_items) < 5:
             return None
         folder = self.recorder.current_shot_dir
         if folder is None:
             return None
-        slug = PHASE_SLUG.get(state.phase, "x")
-        name = f"r{state.round_num}_{slug}_{time.strftime('%H%M%S')}.jpg"
+        name = (
+            f"{slug}_{time.strftime('%H%M%S')}.jpg"
+            if not prefix
+            else f"{prefix}_{slug}_{time.strftime('%H%M%S')}.jpg"
+        )
         try:
             folder.mkdir(parents=True, exist_ok=True)
             small = frame_bgr
@@ -209,6 +225,8 @@ class AppEngine:
                 ],
                 "clues": state.clues.model_dump(),
                 "candidate_clues": [c.model_dump() for c in state.candidate_clues],
+                # 结算页解析（实际价值/成交价/是否拍得），用于核对盘面展示是否完整
+                "debrief": state.debrief or {},
                 "venue": self.catalog.venue,
                 "detected_venue": getattr(self.tracker, "detected_venue", None),
                 "clue_cost_spent": state.clue_cost_spent,
@@ -361,6 +379,39 @@ class AppEngine:
             # 绝不能在这里 abandon_current()：那会让结算新建一个 rounds=[] 的空局，
             # 整局过程全部丢失。结算页属于当前局，保留 rounds 并尝试自动记账。
             self._seen_debrief = True
+            if shot:
+                # 结算页也落一条快照（含截图与解析结果），用于核对
+                # 「盘面展示了几件」vs「盲盒实际有多少价值」
+                total_cost = (
+                    pred.total_cost if pred else self.catalog.entry_fee + state.clue_cost_spent
+                )
+                decision = (
+                    {
+                        "verdict": pred.verdict,
+                        "should_bid": pred.should_bid,
+                        "safe_bid": pred.safe_bid,
+                        "breakeven": pred.breakeven_price,
+                        "expected_total": pred.expected_total,
+                    }
+                    if pred
+                    else {}
+                )
+                self.recorder.snapshot(
+                    round_num=state.round_num,
+                    phase="结算",
+                    screen_type="debrief",
+                    board_items=[bi.model_dump() for bi in state.board_items],
+                    clues=state.clues.model_dump(),
+                    clue_cost_spent=state.clue_cost_spent,
+                    total_cost=total_cost,
+                    prediction=(pred.model_dump() if pred else {}),
+                    shot=shot,
+                    diag=diag,
+                    ref_min=state.clues.ref_min,
+                    ref_max=state.clues.ref_max,
+                    decision=decision,
+                    force=True,
+                )
             self._maybe_auto_settle(state)
             return
         if not state.in_auction:
