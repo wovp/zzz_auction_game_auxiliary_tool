@@ -140,6 +140,9 @@ class MatchRecorder:
         self._lock = threading.RLock()
         self._current: Optional[MatchRecord] = None
         self._last_fingerprint: str = ""
+        # 草稿落盘节流：进行中的局每 30 秒写一次 match.json，
+        # 避免进程中断/未结算时整局数据丢失（实测 e691 就是这样全丢了）。
+        self._draft_ts: float = 0.0
         self._archive_cache: Dict[str, List[MatchRecord]] = {}
         # read_all 聚合缓存：局数多时避免每次请求都重新解析几十 MB
         self._cache_ts: float = 0.0
@@ -341,6 +344,8 @@ class MatchRecorder:
                 parents=True, exist_ok=True
             )
             self._last_fingerprint = ""
+            self._write_draft(self._current)  # 开局先落一份草稿（draft.json）
+            self._draft_ts = time.time()
             return self._current
 
     @property
@@ -418,6 +423,10 @@ class MatchRecorder:
                     decision=decision or {},
                 )
             )
+            # 每 30 秒把进行中的局落一次盘，防止进程中断导致整局数据丢失
+            if time.time() - self._draft_ts >= 30:
+                self._draft_ts = time.time()
+                self._write_draft(self._current)
             return True
 
     # ---------- 线索事件 ----------
@@ -555,6 +564,17 @@ class MatchRecorder:
         self._cache_ts = 0.0
         self._cache_recs = []
 
+    def _write_draft(self, rec: MatchRecord) -> None:
+        """进行中的局写 draft.json：进程中断也能保留已识别的盘面与快照。"""
+        folder = self._match_dir(rec.match_id)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            tmp = folder / "draft.json.tmp"
+            tmp.write_text(rec.model_dump_json(indent=1, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(folder / "draft.json")
+        except Exception:
+            pass
+
     def _write_match(self, rec: MatchRecord) -> None:
         folder = self._match_dir(rec.match_id)
         try:
@@ -562,6 +582,10 @@ class MatchRecorder:
             tmp = folder / "match.json.tmp"
             tmp.write_text(rec.model_dump_json(indent=1, ensure_ascii=False), encoding="utf-8")
             tmp.replace(folder / "match.json")
+            try:
+                (folder / "draft.json").unlink(missing_ok=True)
+            except Exception:
+                pass
             self._invalidate_cache()
         except Exception:
             pass
@@ -615,12 +639,13 @@ class MatchRecorder:
         with self._lock:
             if self._current and self._current.match_id == match_id:
                 return self._current
-            p = self._match_dir(match_id) / "match.json"
-            if p.exists():
-                try:
-                    return MatchRecord.model_validate_json(p.read_text(encoding="utf-8"))
-                except Exception:
-                    return None
+            for fname in ("match.json", "draft.json"):
+                p = self._match_dir(match_id) / fname
+                if p.exists():
+                    try:
+                        return MatchRecord.model_validate_json(p.read_text(encoding="utf-8"))
+                    except Exception:
+                        return None
             for z in sorted(self.archive_dir.glob("batch-*.zip")):
                 try:
                     with zipfile.ZipFile(z) as zf:
