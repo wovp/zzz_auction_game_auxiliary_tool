@@ -188,6 +188,25 @@
 
   /* 静音按钮 */
   .tbtn.muted { opacity:.5; }
+  /* ---- 精简版：一屏只看预估价值 ---- */
+  .legacy { display: none !important; }
+  .hero { display: block; text-align: center; padding: 12px 0 8px; }
+  .hero-label {
+    display: block; font-size: 10px; color: #8b98ac;
+    letter-spacing: 2px; margin-bottom: 2px;
+  }
+  .hero-val {
+    display: block; font-size: 38px; font-weight: 800;
+    line-height: 1.05; color: #f5f7fb; letter-spacing: -0.5px;
+  }
+  .hero-unit { font-size: 15px; font-weight: 600; color: #8b98ac; margin-left: 2px; }
+  .hero-range { font-size: 11px; color: #b9c4d6; margin-top: 4px; }
+  .hero-conf { font-size: 10px; margin-top: 3px; }
+  .hint {
+    font-size: 10px; color: #8b98ac; padding: 5px 10px;
+    border-top: 1px solid rgba(255,255,255,0.06);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
 </style>
 </head>
 <body>
@@ -213,55 +232,21 @@
       <div class="settle-msg" id="settleMsg"></div>
     </div>
 
-    <!-- 出价阶段：超大醒目提示（不用切出来看） -->
-    <div class="alert" id="alert">
-      <div class="alert-top">
-        <span class="alert-title" id="alertTitle">可以出价</span>
-        <span class="alert-now" id="alertNow">当前价 --</span>
-      </div>
-      <div class="alert-num" id="alertNum">--<small>万</small></div>
-      <div class="alert-sub" id="alertSub">超过此价就是给对手送钱</div>
-    </div>
-
-    <!-- 线索购买阶段：推荐买哪条 -->
-    <div class="clues" id="clues">
-      <div class="clue-hint" id="clueHint">线索推荐</div>
-      <div id="clueList"></div>
-    </div>
-
+    <!-- 唯一主角：预估价值 -->
     <div class="hero">
-      <span class="hero-label">期望总价值</span>
-      <span class="hero-val" id="expected">--</span>
-      <span class="hero-unit" id="expectedUnit"></span>
+      <div class="hero-label">预估价值</div>
+      <div class="hero-val"><span id="expected">--</span><span class="hero-unit" id="expectedUnit"></span></div>
+      <div class="hero-range" id="range">区间 --</div>
+      <div class="hero-conf" id="conf">等待识别…</div>
     </div>
 
-    <div class="row2">
-      <div class="box">
-        <div class="k">决策</div>
-        <div class="v green" id="verdict">--</div>
-      </div>
-      <div class="box">
-        <div class="k">最高出价(保守)</div>
-        <div class="v green" id="bid">--</div>
-      </div>
-    </div>
-
-    <div class="row2">
-      <div class="box">
-        <div class="k">保本价</div>
-        <div class="v" id="safe">--</div>
-      </div>
-      <div class="box">
-        <div class="k">总成本 (入场+线索)</div>
-        <div class="v" id="cost">--</div>
-      </div>
-    </div>
+    <!-- 线索只留一行摘要 -->
+    <div class="hint" id="clueSummary">线索：--</div>
 
     <div class="mini-wrap">
       <div class="mini" id="mini"></div>
       <div class="mini-side">
         <div>已显露 <b id="itemCount">0</b> 件</div>
-        <div>参考下限 <b id="refMin">--</b></div>
         <div id="clueCount">线索 0 条</div>
       </div>
     </div>
@@ -271,7 +256,20 @@
       <span id="footRec">📝 0 轮</span>
       <span id="footLat"></span>
     </div>
-    <div class="keys" id="keyHint">D 移动 · C 捕获 · E 记账 · O 穿透（均需 Ctrl+Alt）</div>
+  </div>
+
+  <!-- 旧版竞价相关元素：保留 DOM 供脚本更新，但不占版面 -->
+  <div class="legacy" aria-hidden="true">
+    <div class="alert" id="alert">
+      <div class="alert-top"><span class="alert-title" id="alertTitle"></span><span class="alert-now" id="alertNow"></span></div>
+      <div class="alert-num" id="alertNum"></div>
+      <div class="alert-sub" id="alertSub"></div>
+    </div>
+    <div class="clues" id="clues"><div class="clue-hint" id="clueHint"></div><div id="clueList"></div></div>
+    <div>
+      <span id="verdict">--</span><span id="bid">--</span><span id="safe">--</span>
+      <span id="cost">--</span><span id="refMin">--</span><span id="keyHint"></span>
+    </div>
   </div>
 </div>
 
@@ -499,12 +497,50 @@ async function poll() {
         pred.current_bid > 0
           ? `当前价 ${wan(pred.current_bid)} · 盈利${(pred.profit_prob_now*100).toFixed(0)}%`
           : (st.clues && st.clues.ref_min ? `参考 ${wan(st.clues.ref_min)}` : "--");
+
+      // 区间：让用户知道这个数有多"实"
+      const lo = pred.p10, hi = pred.p90;
+      document.getElementById("range").textContent =
+        lo && hi ? `区间 ${wan(lo)} ~ ${wan(hi)}` : "区间 --";
+
+      // 可信度：直接由「未揭示块数量」决定，一眼判断这个数能不能信
+      const _items = st.board_items || [];
+      const _unrev = _items.filter(i => i.unrevealed).length;
+      const _cEl = document.getElementById("conf");
+      if (_unrev <= 2) {
+        _cEl.textContent = "可信度高 · 盘面基本完整";
+        _cEl.style.color = "#4ade80";
+      } else if (_unrev <= 8) {
+        _cEl.textContent = `可信度中 · ${_unrev} 块未揭示`;
+        _cEl.style.color = "#fbbf24";
+      } else {
+        _cEl.textContent = `可信度低 · ${_unrev} 块未揭示，实际可能更高`;
+        _cEl.style.color = "#f87171";
+      }
+
+      // 线索摘要：只留一行
+      const _cards = (st.candidate_clues || []).slice();
+      const _sum = document.getElementById("clueSummary");
+      if (_cards.length) {
+        _cards.sort((a, b) => (b.score || 0) - (a.score || 0));
+        const _b = _cards[0];
+        _sum.textContent = `线索：优先第 ${(_b.slot || 0) + 1} 条 · ${_b.verdict || ""} · ${_b.desc || ""}`;
+      } else {
+        const _raw = (st.clues && st.clues.raw_texts) || [];
+        _sum.textContent = _raw.length ? `线索：${_raw.slice(-1)[0]}` : "线索：--";
+      }
+
       renderAlert(st, pred);
     } else {
       for (const id of ["expected","bid","safe","cost","verdict"]) {
         document.getElementById(id).textContent = "--";
       }
       document.getElementById("expectedUnit").textContent = "";
+      document.getElementById("range").textContent = "区间 --";
+      const _cEl2 = document.getElementById("conf");
+      _cEl2.textContent = "等待识别…";
+      _cEl2.style.color = "#8b98ac";
+      document.getElementById("clueSummary").textContent = "线索：--";
       renderAlert(st, null);
     }
 
