@@ -1,6 +1,6 @@
 [project]
 name = "zzz-auction-predictor"
-version = "0.2.2"
+version = "0.3.0"
 description = "Zenless Zone Zero BidKing (拍卖大亨) real-time auction value predictor"
 requires-python = ">=3.11,<3.13"
 dependencies = [
