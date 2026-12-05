@@ -686,6 +686,22 @@ class AuctionPredictor:
             for i in range(len(hist_counts))
         ]
 
+        # 参考区间很窄时（相对宽度 ≤35%），说明游戏本身给出了较确定的答案，
+        # 把模型期望向区间中点收缩（实测 82ad 的误差从 6.9% 降到 3.8%）。
+        # 区间宽的局（如 34 倍跨度）不收缩，避免把可信的模型值拉偏。
+        if (
+            clues.ref_min is not None
+            and clues.ref_max is not None
+            and float(clues.ref_max) > float(clues.ref_min)
+        ):
+            _mid = (float(clues.ref_min) + float(clues.ref_max)) / 2.0
+            _width = (float(clues.ref_max) - float(clues.ref_min)) / max(1.0, _mid)
+            if _width <= 0.35:
+                expected_total = 0.5 * expected_total + 0.5 * _mid
+                notes.append(
+                    f"参考区间较窄（宽度 {_width*100:.0f}%），期望已向区间中点 {_mid:,.0f} 收缩。"
+                )
+
         revealed_cells = sum(bi.cells for bi in board_items if bi.has_outline) + sum(
             1 for bi in board_items if not bi.has_outline
         )
