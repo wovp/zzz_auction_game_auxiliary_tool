@@ -617,16 +617,17 @@ class BoardVisionParser:
                 )
                 if marker_hits >= 2:
                     return "debrief", 0, "结算", None, None
+                # 右侧竖排 DEBRIEF：实测 3/3 稳定命中，比标题可靠得多
+                badge = self._ocr_roi(frame_bgr, *ROI_DEBRIEF_BADGE)
+                if any("DEBRIEF" in t.upper() for _, _, t, _ in badge):
+                    return "debrief", 0, "结算", None, None
                 # 标题：必须是 BID + WON/LOST 的完整组合，不能只凭 "BID"
+                # （实测常被读成 BID IOST、甚至拆成 BIL/1O/DST）
                 title_items = self._ocr_roi(frame_bgr, *ROI_DEBRIEF_TITLE)
                 title_text = " ".join(t for _, _, t, _ in title_items).upper()
                 if "BID" in title_text and any(
                     k in title_text for k in ("WON", "LOST", "IOST")
                 ):
-                    return "debrief", 0, "结算", None, None
-                # 右侧竖排 DEBRIEF 兜底
-                badge = self._ocr_roi(frame_bgr, *ROI_DEBRIEF_BADGE)
-                if any("DEBRIEF" in t.upper() for _, _, t, _ in badge):
                     return "debrief", 0, "结算", None, None
                 # 最后兜底：「盲盒价值」是结算页独有词
                 if "盲盒价值" in mid_text:
