@@ -482,6 +482,7 @@ class BoardVisionParser:
             q = None if unrevealed else self._classify_item_border_quality(
                 hsv, r0, c0, r1, c1, cell_kind
             )
+            color_quality = q  # 颜色分类的原始结论，保留用于校准颜色映射
 
             # Check if 1x1 cell is a dashed partial reveal
             has_outline = not unrevealed
@@ -516,6 +517,7 @@ class BoardVisionParser:
                     is_full_info=is_full,
                     exact_item_id=exact_id,
                     unrevealed=unrevealed,
+                    color_quality=color_quality,
                 )
             )
 

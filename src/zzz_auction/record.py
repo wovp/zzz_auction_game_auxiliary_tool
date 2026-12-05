@@ -13,6 +13,8 @@ from pydantic import BaseModel, Field
 
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 DEFAULT_MATCHES_DIR = DATA_DIR / "matches"
+DEFAULT_CALIBRATION_DIR = DATA_DIR / "calibration"
+DEFAULT_CALIBRATION_PATH = DEFAULT_CALIBRATION_DIR / "samples.jsonl"
 ARCHIVE_DIRNAME = "archive"
 ARCHIVE_BATCH = 50  # 每满 50 局整批压缩归档
 
@@ -120,11 +122,17 @@ class MatchRecorder:
         legacy_records_path: Path = LEGACY_RECORDS_PATH,
         legacy_clue_events_path: Path = LEGACY_CLUE_EVENTS_PATH,
         legacy_shots_dir: Path = LEGACY_SHOTS_DIR,
+        calibration_path: Path = DEFAULT_CALIBRATION_PATH,
     ) -> None:
         self.matches_dir = Path(matches_dir)
         self.archive_dir = self.matches_dir / ARCHIVE_DIRNAME
         self.matches_dir.mkdir(parents=True, exist_ok=True)
         self.archive_dir.mkdir(parents=True, exist_ok=True)
+        # 单件真值样本（来自「揭示所有信息」线索的缩略图精确匹配）
+        self.calibration_path = Path(calibration_path)
+        self.calibration_path.parent.mkdir(parents=True, exist_ok=True)
+        self._calib_seen: set = set()
+        self._load_calib_seen()
 
         self._legacy_records = Path(legacy_records_path)
         self._legacy_clues = Path(legacy_clue_events_path)
@@ -174,6 +182,83 @@ class MatchRecorder:
                 return d.stat().st_mtime
             except Exception:
                 return 0.0
+
+    # ---------- 单件真值样本（自校准） ----------
+    def _load_calib_seen(self) -> None:
+        try:
+            if self.calibration_path.exists():
+                for line in self.calibration_path.read_text(encoding="utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    if rec.get("item_id") is not None:
+                        self._calib_seen.add(int(rec["item_id"]))
+        except Exception:
+            pass
+
+    def record_calibration(self, match_id: str, sample: Dict[str, Any]) -> bool:
+        """沉淀一条「精确匹配到的具体藏品」真值。同一 item_id 只记一次（价值固定）。"""
+        item_id = sample.get("item_id")
+        if item_id is None or int(item_id) in self._calib_seen:
+            return False
+        payload = {"ts": time.time(), "match_id": match_id, **sample}
+        try:
+            with self.calibration_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            self._calib_seen.add(int(item_id))
+            return True
+        except Exception:
+            return False
+
+    def calibration_samples(self) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        try:
+            if self.calibration_path.exists():
+                for line in self.calibration_path.read_text(encoding="utf-8").splitlines():
+                    if line.strip():
+                        out.append(json.loads(line))
+        except Exception:
+            pass
+        return out
+
+    def calibration_report(self) -> Dict[str, Any]:
+        """用真值样本对比图鉴均值，并统计「颜色→品质」映射的准确率。"""
+        samples = self.calibration_samples()
+        if not samples:
+            return {"samples": 0, "message": "暂无单件真值样本（买「揭示所有信息」线索后自动积累）"}
+        by_q: Dict[str, List[int]] = {}
+        color_conf: Dict[str, Dict[str, int]] = {}
+        for s in samples:
+            q = s.get("actual_quality")
+            if q is not None:
+                by_q.setdefault(str(q), []).append(int(s.get("value") or 0))
+            cq = s.get("color_quality")
+            if q is not None and cq is not None:
+                color_conf.setdefault(str(cq), {})
+                color_conf[str(cq)][str(q)] = color_conf[str(cq)].get(str(q), 0) + 1
+        stats = {}
+        for q, vals in sorted(by_q.items()):
+            stats[q] = {
+                "count": len(vals),
+                "actual_mean": int(np.mean(vals)),
+                "actual_median": int(np.median(vals)),
+                "actual_min": int(min(vals)),
+                "actual_max": int(max(vals)),
+            }
+        color_acc = None
+        total = sum(v for row in color_conf.values() for v in row.values())
+        if total:
+            correct = sum(row.get(k, 0) for k, row in color_conf.items())
+            color_acc = round(correct / total, 3)
+        return {
+            "samples": len(samples),
+            "by_quality": stats,
+            "color_confusion": color_conf,
+            "color_accuracy": color_acc,
+        }
 
     # ---------- 迁移旧版单文件 ----------
     def migrate_legacy(self) -> None:

@@ -315,6 +315,36 @@ class AppEngine:
         except Exception:
             pass
 
+    def _record_calibration(self, state: MatchState) -> None:
+        """把「揭示所有信息」线索匹配到的具体藏品沉淀成真值样本。
+
+        这条样本能同时校准两件事：
+        1. 该品质的实际价值（图鉴均值普遍偏高：S 级均值 40.5 万，实测样本 9.5 万）
+        2. 「颜色 → 品质」映射（格子判成 A，但真值是 S 时，说明该颜色其实是 S）
+        """
+        if not self.recorder.has_current():
+            return
+        match_id = self.recorder.current.match_id
+        for it in state.board_items:
+            if not (it.is_full_info and it.exact_item_id):
+                continue
+            c = self.catalog.by_id.get(it.exact_item_id)
+            if c is None:
+                continue
+            self.recorder.record_calibration(
+                match_id,
+                {
+                    "item_id": c.item_id,
+                    "name": c.name,
+                    "actual_quality": c.quality,
+                    "value": c.value,
+                    "rows": c.rows,
+                    "cols": c.cols,
+                    "category_id": c.category_id,
+                    "color_quality": it.color_quality,
+                },
+            )
+
     def _detect_clue_events(self, state: MatchState) -> None:
         """记录线索全生命周期：候选出现 → 购买（线索费增加）→ 解析进模型（字段增长）。"""
         if not state.in_auction or not self.recorder.has_current():
@@ -398,6 +428,7 @@ class AppEngine:
             diag = self._save_diagnostics(state, pred, shot) if shot else None
             self._detect_clue_events(state)
             self._maybe_record_bid(state)
+            self._record_calibration(state)
             self._publish_snapshot(state, pred)
             self._auto_record(state, pred, shot, diag)
 
@@ -884,6 +915,12 @@ def get_record_stats():
 @app.get("/api/records/calibration")
 def get_calibration():
     return engine.recorder.calibration()
+
+
+@app.get("/api/calibration/samples")
+def get_calibration_samples():
+    """单件真值样本报告：各品质实际价值 vs 图鉴均值、颜色映射准确率。"""
+    return engine.recorder.calibration_report()
 
 
 @app.get("/diagnostics/{match_id}/{filename}")

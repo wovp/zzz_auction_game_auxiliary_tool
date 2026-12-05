@@ -63,6 +63,9 @@ class BoardItem(BaseModel):
     # 未揭示块（白色/浅色虚线区域，通常是提前竞拍导致盲盒未完全公开）：
     # 占格但内容未知，不应猜品质，也不该按场馆先验估值。
     unrevealed: bool = False
+    # 颜色分类得到的品质（未被子图精确匹配覆盖前的原始值），
+    # 用于对照真值自动校准「颜色 → 品质」映射。
+    color_quality: Optional[int] = None
 
     @property
     def rows(self) -> int:
