@@ -112,8 +112,9 @@ class CandidateClue(BaseModel):
     # 推荐
     worth: Optional[float] = None  # 信息价值估计（万）
     score: float = 0.0  # 0..100 综合推荐分
-    verdict: str = ""  # 强烈推荐/推荐/一般/不值
+    verdict: str = ""  # 强烈推荐/推荐/一般/不值/价格未知
     reason: str = ""
+    max_bid: Optional[int] = None  # 竞拍时最多出到这个价
 
 
 class MatchState(BaseModel):

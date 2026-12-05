@@ -872,7 +872,7 @@
       document.getElementById("clueAdvisorTitle").textContent =
         `💰 线索购买推荐 → 买第 ${(best.slot||0)+1} 条（${best.verdict}）`;
       let html = '<table style="width:100%;border-collapse:collapse;font-size:12px;">';
-      html += '<tr style="color:var(--muted);text-align:left;border-bottom:1px solid var(--border);"><th>卡</th><th>线索内容</th><th>揭示</th><th>信息价值</th><th>价格</th><th>推荐</th></tr>';
+      html += '<tr style="color:var(--muted);text-align:left;border-bottom:1px solid var(--border);"><th>卡</th><th>线索内容</th><th>揭示</th><th>信息价值</th><th>价格</th><th>最多出</th><th>推荐</th></tr>';
       for (const c of sorted) {
         const isBest = c === best;
         const kinds = (c.kinds||[]).map(k => ({quality:"品质",category:"品类",outline:"轮廓",value:"价值",count:"数量",avg_value:"均价"}[k]||k)).join("+");
@@ -883,6 +883,7 @@
           <td style="padding:4px 6px;color:var(--muted);">${c.reveal_count||0}件 ${kinds}</td>
           <td style="padding:4px 6px;">${c.worth ? fmtW(c.worth) : "--"}</td>
           <td style="padding:4px 6px;">${c.price ? fmt(c.price) : "--"}</td>
+          <td style="padding:4px 6px;">${c.max_bid ? fmtW(c.max_bid) : "--"}</td>
           <td style="padding:4px 6px;color:${color};font-weight:700;">${c.verdict||"--"}</td>
         </tr>`;
       }

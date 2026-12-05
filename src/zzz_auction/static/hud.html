@@ -414,7 +414,7 @@ function renderClues(st) {
       <span class="clue-badge">${(c.slot||0)+1}</span>
       <div class="clue-main">
         <div class="clue-desc">${c.desc||"--"}</div>
-        <div class="clue-meta">${kinds} · ${c.worth ? (c.worth/10000).toFixed(0)+"万价值" : "--"} · ${c.price ? (c.price/10000).toFixed(1)+"万" : "--"}</div>
+        <div class="clue-meta">${kinds} · 价值${c.worth ? (c.worth/10000).toFixed(0) : "--"}万 · 价${c.price ? (c.price/10000).toFixed(1) : "--"}万${c.max_bid ? ` · 最多出${(c.max_bid/10000).toFixed(1)}万` : ""}</div>
       </div>
       <span class="clue-verdict ${cls}">${c.verdict||"--"}</span>
     </div>`;
